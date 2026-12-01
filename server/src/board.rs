@@ -1,0 +1,168 @@
+//! WebSocket `/board`: hier verbinden sich die Boards (ESP32). Kein Passwort, das Heimnetz ist vertrauenswürdig.
+//!
+//! Vom Board (Text/JSON):
+//! - `{"type":"hello","id":"aa:bb:cc:dd:ee:ff","name":"Küche","version":"0.1"}` – immer als Erstes
+//! - `{"type":"wake"}` – Wake-Word erkannt, danach Mikrofon-Audio schicken
+//! - `{"type":"button","action":"mute"|"unmute"|"stop"|"volume_up"|"volume_down"}`
+//!
+//! Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, am besten 20-ms-Blöcke.
+//! Das Board schickt Mikrofon-Audio, solange der Zustand `connecting`, `listening` oder `talking` ist.
+//!
+//! Zum Board (Text/JSON):
+//! - `{"type":"welcome","room":"Küche","volume":70,"muted":false}`
+//! - `{"type":"state","state":"idle"|"muted"|"connecting"|"listening"|"talking"}`
+//! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
+//! - `{"type":"volume","value":70}`
+//!
+//! Zum Board (Binär): Wiedergabe-PCM, 16 kHz, mono, 16 Bit, little endian, schon im Echtzeit-Takt (640-Byte-Blöcke zu 20 ms).
+
+use crate::call::Cmd;
+use crate::room::{Hub, Out, Room};
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::response::Response;
+use serde::Deserialize;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub async fn ws_handler(State(hub): State<Arc<Hub>>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| handle(hub, socket))
+}
+
+#[derive(Debug, Deserialize)]
+struct Hello {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    version: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct FromBoard {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    action: String,
+}
+
+async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
+    let Some((room, version)) = hello(&hub, &mut socket).await else {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
+    let serial = room.attach(tx);
+    room.log(format!("Board verbunden{}", version_note(&version)));
+    let welcome = serde_json::json!({
+        "type": "welcome",
+        "room": room.name(),
+        "volume": room.cfg().volume,
+        "muted": room.muted.load(Ordering::Relaxed),
+    });
+    if socket
+        .send(Message::text(welcome.to_string()))
+        .await
+        .is_ok()
+    {
+        loop {
+            tokio::select! {
+                msg = socket.recv() => {
+                    match msg {
+                        Some(Ok(Message::Text(t))) => on_text(&hub, &room, &t),
+                        Some(Ok(Message::Binary(b))) => room.push_mic(b.to_vec()),
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                        Some(Ok(_)) => {} // Ping/Pong beantwortet axum selbst
+                    }
+                }
+                out = rx.recv() => {
+                    let sent = match out {
+                        Some(Out::Text(t)) => socket.send(Message::text(t)).await,
+                        Some(Out::Pcm(b)) => socket.send(Message::binary(b)).await,
+                        None => break, // ein neueres Board mit derselben Kennung hat übernommen
+                    };
+                    if sent.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    room.detach(serial);
+    room.log("Board getrennt");
+}
+
+fn version_note(v: &str) -> String {
+    if v.is_empty() {
+        String::new()
+    } else {
+        format!(" (Firmware {v})")
+    }
+}
+
+/// Erste Nachricht lesen: `hello` mit Kennung. Gibt Raum und Firmware-Version zurück.
+async fn hello(hub: &Arc<Hub>, socket: &mut WebSocket) -> Option<(Arc<Room>, String)> {
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.recv().await? {
+                Ok(Message::Text(t)) => return Some(t.to_string()),
+                Ok(Message::Ping(_) | Message::Pong(_)) => {}
+                _ => return None,
+            }
+        }
+    })
+    .await
+    .ok()??;
+    let h: Hello = serde_json::from_str(&first).ok()?;
+    if h.kind != "hello" {
+        return None;
+    }
+    Some((hub.room_for(&h.id, &h.name)?, h.version))
+}
+
+fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
+    let Ok(m) = serde_json::from_str::<FromBoard>(text) else {
+        return;
+    };
+    match m.kind.as_str() {
+        "wake" => {
+            if room.muted.load(Ordering::Relaxed) {
+                return;
+            }
+            let _ = room.cmd.send(Cmd::Start {
+                source: "Wake-Word".into(),
+            });
+        }
+        "button" => match m.action.as_str() {
+            "mute" => set_muted(room, true),
+            "unmute" => set_muted(room, false),
+            "stop" => {
+                let _ = room.cmd.send(Cmd::Stop);
+            }
+            "volume_up" => change_volume(hub, room, 10),
+            "volume_down" => change_volume(hub, room, -10),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+pub fn set_muted(room: &Room, muted: bool) {
+    if room.muted.swap(muted, Ordering::Relaxed) != muted {
+        room.log(if muted { "Stumm" } else { "Nicht mehr stumm" });
+    }
+}
+
+pub fn change_volume(hub: &Hub, room: &Room, delta: i32) {
+    {
+        let mut c = room.cfg.lock().unwrap();
+        c.volume = (c.volume as i32 + delta).clamp(0, 100) as u32;
+    }
+    room.send_volume();
+    hub.save_rooms();
+}

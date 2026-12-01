@@ -4,3 +4,5 @@ data
 docs
 *.md
 .env
+server
+firmware

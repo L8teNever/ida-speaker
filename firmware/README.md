@@ -1,0 +1,98 @@
+# ida-board – Firmware für das Waveshare ESP32-S3-AUDIO-Board
+
+Das Board ist Ohr und Mund für den `ida-server` (Ordner `../server`). Es hört auf das Wake-Word, filtert das
+Echo des eigenen Lautsprechers heraus, schickt das Mikrofon zum Server und spielt die Antwort ab.
+Gespräch, Timer und Einstellungen liegen auf dem Server.
+
+## Aufspielen (ohne Werkzeuge)
+
+1. Image holen: `ida-board-full.bin` aus dem GitHub-Release (Tag `fw-v…`) oder aus dem Artefakt des
+   Workflows „Firmware (ida-board)“.
+2. Board per USB-C an den PC, in Chrome oder Edge https://espressif.github.io/esptool-js/ öffnen,
+   „Connect“, Adresse **0x0**, Datei `ida-board-full.bin`, „Program“.
+   Klappt die Verbindung nicht: BOOT-Taste halten, RESET drücken, BOOT loslassen.
+3. Mit esptool geht es auch: `esptool.py --chip esp32s3 write_flash 0x0 ida-board-full.bin`
+
+Das Image enthält alles: Bootloader, Partitionen, Programm und Wake-Word-Modell.
+
+## Einrichten
+
+Beim ersten Start (lila LEDs) macht das Board einen offenen Hotspot **IDA-Board-XXXX** auf.
+Handy verbinden, die Einstellungsseite öffnet sich (sonst http://192.168.4.1):
+
+- WLAN und Passwort
+- Server: IP des Servers, z. B. `192.168.178.10` (Port 8080 ist Standard) oder `192.168.178.10:8081`
+- Raum: Name für dieses Board, z. B. `Küche`. Der Server legt den Raum beim ersten Verbinden an und erkennt das Board
+  danach an seiner MAC. Umbenennen geht danach auf der Server-Website.
+
+Später wieder ins Setup: mittlere Taste **8 Sekunden** halten (oder beim Einschalten gedrückt halten).
+Klappt das WLAN mit neuen Einstellungen nicht innerhalb von 2 Minuten, geht das Board von selbst zurück ins Setup.
+Fällt das WLAN später aus, versucht es das Board einfach weiter.
+
+Mehrere Boards: einfach jedes genauso einrichten, jedes wird ein eigener Raum. Kein Passwort, kein Token.
+
+## Bedienung
+
+| Taste | kurz | lang (1 s) |
+| --- | --- | --- |
+| links (EXIO 9) | lauter | – |
+| Mitte (EXIO 10) | sprechen / laufendes Gespräch beenden / Stumm aus | stumm an/aus (8 s: Setup) |
+| rechts (EXIO 11) | leiser | – |
+
+Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
+
+LED-Ring: aus = wartet aufs Wort · blauer Lauf = verbindet · hellblau = hört zu · grün pulsierend = IDA spricht ·
+rot = stumm · orange blinkend = WLAN oder Server fehlt · lila = Setup · weiße Balken = Lautstärke.
+
+## Wake-Word
+
+Standard ist **„Jarvis“** (fertiges WakeNet-Modell von Espressif). Andere fertige Wörter (z. B. „Alexa“, „Hi ESP“,
+„Computer“, „Hey Willow“, „Sophia“) gibt es in `idf.py menuconfig` → *ESP Speech Recognition* → *Load Wake Word Model*.
+Dort genau eins auswählen, `CONFIG_SR_WN_WN9_JARVIS_TTS` in `sdkconfig.defaults` entsprechend ersetzen, neu bauen.
+
+**Eigenes Wort später:** Die Erkennung steckt hinter `main/wake.h`. Ein neues Verfahren (z. B. ein selbst trainiertes
+Wort mit microWakeWord/TFLite) bekommt eine eigene Datei `main/wake_<name>.c` mit denselben sechs Funktionen und einen
+Eintrag in der Auswahl *IDA Board → Wake-Word-Erkennung* (`Kconfig.projbuild`). Mikrofon-Kette, Echo-Filter und
+Server-Anbindung bleiben unverändert. Das Modell kann dann in die `model`-Partition (6 MB) oder ins Programm.
+Mit *Keins* geht es nur per Taste oder Server-Website.
+
+## Bauen
+
+ESP-IDF 5.5:
+
+```sh
+cd firmware
+idf.py set-target esp32s3
+idf.py build
+idf.py merge-bin -o ida-board-full.bin   # → build/ida-board-full.bin
+idf.py -p /dev/ttyACM0 flash monitor     # direkt aufspielen und Log ansehen
+```
+
+WLAN, Server und Raum lassen sich auch fest einbauen: `idf.py menuconfig` → *IDA Board*. Dann entfällt das Setup.
+
+## Aufbau
+
+| Datei | Aufgabe |
+| --- | --- |
+| `main/main.c` | Zustände vom Server, Tasten, LEDs, wann das Mikrofon offen ist |
+| `main/board.c` | Pins, Codecs (ES7210, ES8311), Verstärker (EXIO 8), Tasten, LED-Ring |
+| `main/audio_in.c` | Echo-Filter und Mikrofon-Bündelung (esp-sr AFE, Referenz = Lautsprecher-Ausgang) |
+| `main/wake*.{h,c}` | austauschbare Wake-Word-Erkennung |
+| `main/player.c` | Wiedergabepuffer (2 s, 150 ms Vorlauf), spielt sonst Stille |
+| `main/link.c` | WebSocket `/board` zum Server, verbindet sich selbst neu |
+| `main/net.c` | WLAN und Setup-Hotspot |
+| `partitions.csv` | zwei App-Plätze (für spätere Updates übers Netz) und 6 MB für Modelle |
+
+Protokoll: siehe `../docs/ESP32-BOARD.md`.
+
+## Noch nicht am Gerät getestet
+
+Gebaut ist alles, das Board ist aber noch nicht da. Zu prüfen: Tasten-Zuordnung, Farbreihenfolge der LEDs,
+Mikrofon-Pegel (`MIC_GAIN_DB` in `board.c`), ob der Echo-Filter die Referenz sauber bekommt, und ob das Wake-Word
+bei laufender Antwort zuverlässig reagiert.
+
+Wenn es hakt, zuerst hier schauen (serieller Monitor, `idf.py monitor`):
+- Verbindet sich das Board etwa alle 5 s neu, kommt `hello` nicht rechtzeitig beim Server an (wird im
+  `CONNECTED`-Ereignis in `link.c` gesendet).
+- Klingt das gestreamte Mikrofon schlecht, liegt es evtl. daran, dass schon bei `WAKENET_DETECTED` gestreamt wird
+  statt erst nach `WAKENET_CHANNEL_VERIFIED` (`wake_wakenet.c`).

@@ -1,0 +1,232 @@
+//! Website und kleine JSON-Schnittstelle: Räume ansehen, einstellen, Gespräch testen.
+
+use crate::board;
+use crate::call::Cmd;
+use crate::config::{RoomCfg, Settings};
+use crate::room::{Hub, Room, now_s};
+use crate::timers;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+type Hubs = State<Arc<Hub>>;
+
+pub fn router(hub: Arc<Hub>) -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route("/health", get(|| async { "ok" }))
+        .route("/board", get(board::ws_handler))
+        .route("/api/state", get(state))
+        .route("/api/settings", put(put_settings))
+        .route("/api/rooms/{id}", put(put_room).delete(delete_room))
+        .route("/api/rooms/{id}/start", post(start))
+        .route("/api/rooms/{id}/stop", post(stop))
+        .route("/api/rooms/{id}/mute", post(mute))
+        .route("/api/rooms/{id}/timers/{tid}", delete(delete_timer))
+        .with_state(hub)
+}
+
+fn err(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "error": msg }))).into_response()
+}
+
+fn room_json(r: &Room) -> Value {
+    let cfg = r.cfg();
+    let i = r.info.lock().unwrap();
+    json!({
+        "id": cfg.id,
+        "name": cfg.name,
+        "device_name": cfg.device_name,
+        "device_key_set": !cfg.device_key.is_empty(),
+        "prompt": cfg.prompt,
+        "volume": cfg.volume,
+        "connected": r.connected(),
+        "state": r.state_name(),
+        "muted": r.muted.load(Ordering::Relaxed),
+        "ringing": r.ringing.load(Ordering::Relaxed),
+        "last_result": i.last_result,
+        "last_call_at": i.last_call_at,
+        "texts": i.texts.iter().map(|(w, t)| json!({ "who": w, "text": t })).collect::<Vec<_>>(),
+        "logs": i.logs.iter().rev().take(40).collect::<Vec<_>>(),
+        "timers": r.timer_list().iter().map(|t| json!({ "id": t.id, "label": t.label, "due": t.due, "alarm": t.alarm })).collect::<Vec<_>>(),
+    })
+}
+
+async fn state(State(hub): Hubs) -> Json<Value> {
+    let s = hub.settings();
+    Json(json!({
+        "now": now_s(),
+        "settings": {
+            "ida_url": s.ida.url,
+            "device_key_set": !s.ida.device_key.is_empty(),
+            "access_client_id": s.ida.access_client_id,
+            "access_secret_set": !s.ida.access_client_secret.is_empty(),
+            "prompt": s.prompt,
+            "smart_home": s.smart_home,
+            "silence_end_s": s.silence_end_s,
+            "max_minutes": s.max_minutes,
+            "speech_rms": s.speech_rms,
+            "tones": s.tones,
+        },
+        "rooms": hub.rooms().iter().map(|r| room_json(r)).collect::<Vec<_>>(),
+    }))
+}
+
+/// Felder, die fehlen, bleiben wie sie sind. Leere Geheimnisse ändern nichts.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SettingsIn {
+    ida_url: Option<String>,
+    device_key: Option<String>,
+    access_client_id: Option<String>,
+    access_client_secret: Option<String>,
+    prompt: Option<String>,
+    smart_home: Option<bool>,
+    silence_end_s: Option<u32>,
+    max_minutes: Option<u32>,
+    speech_rms: Option<u32>,
+    tones: Option<bool>,
+}
+
+async fn put_settings(State(hub): Hubs, Json(i): Json<SettingsIn>) -> Response {
+    let mut s: Settings = hub.settings();
+    if let Some(v) = i.ida_url {
+        s.ida.url = v;
+    }
+    if let Some(v) = i.device_key.filter(|v| !v.trim().is_empty()) {
+        s.ida.device_key = v;
+    }
+    if let Some(v) = i.access_client_id {
+        s.ida.access_client_id = v;
+    }
+    if let Some(v) = i.access_client_secret.filter(|v| !v.trim().is_empty()) {
+        s.ida.access_client_secret = v;
+    }
+    if let Some(v) = i.prompt {
+        s.prompt = v;
+    }
+    s.smart_home = i.smart_home.unwrap_or(s.smart_home);
+    s.silence_end_s = i.silence_end_s.unwrap_or(s.silence_end_s);
+    s.max_minutes = i.max_minutes.unwrap_or(s.max_minutes);
+    s.speech_rms = i.speech_rms.unwrap_or(s.speech_rms);
+    s.tones = i.tones.unwrap_or(s.tones);
+    match hub.save_settings(s) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("nicht gespeichert: {e}"),
+        ),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RoomIn {
+    name: Option<String>,
+    device_name: Option<String>,
+    device_key: Option<String>,
+    clear_device_key: bool,
+    prompt: Option<String>,
+    volume: Option<u32>,
+}
+
+async fn put_room(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<RoomIn>) -> Response {
+    let Some(room) = hub.room(&id) else {
+        return err(StatusCode::NOT_FOUND, "Raum nicht gefunden");
+    };
+    let volume_changed = {
+        let mut c: std::sync::MutexGuard<RoomCfg> = room.cfg.lock().unwrap();
+        let before = c.volume;
+        if let Some(v) = i.name {
+            c.name = v;
+        }
+        if let Some(v) = i.device_name {
+            c.device_name = v;
+        }
+        if i.clear_device_key {
+            c.device_key.clear();
+        } else if let Some(v) = i.device_key.filter(|v| !v.trim().is_empty()) {
+            c.device_key = v;
+        }
+        if let Some(v) = i.prompt {
+            c.prompt = v;
+        }
+        if let Some(v) = i.volume {
+            c.volume = v;
+        }
+        c.clean();
+        c.volume != before
+    };
+    if volume_changed {
+        room.send_volume();
+    }
+    hub.save_rooms();
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn delete_room(State(hub): Hubs, Path(id): Path<String>) -> Response {
+    if hub.remove_room(&id) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        not_found()
+    }
+}
+
+fn not_found() -> Response {
+    err(StatusCode::NOT_FOUND, "Raum nicht gefunden")
+}
+
+async fn start(State(hub): Hubs, Path(id): Path<String>) -> Response {
+    let Some(r) = hub.room(&id) else {
+        return not_found();
+    };
+    if !r.connected() {
+        return err(StatusCode::CONFLICT, "Kein Board verbunden");
+    }
+    let _ = r.cmd.send(Cmd::Start {
+        source: "Website".into(),
+    });
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn stop(State(hub): Hubs, Path(id): Path<String>) -> Response {
+    let Some(r) = hub.room(&id) else {
+        return not_found();
+    };
+    timers::stop_ring(&r);
+    let _ = r.cmd.send(Cmd::Stop);
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct MuteIn {
+    muted: bool,
+}
+
+async fn mute(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<MuteIn>) -> Response {
+    let Some(r) = hub.room(&id) else {
+        return not_found();
+    };
+    board::set_muted(&r, i.muted);
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn delete_timer(State(hub): Hubs, Path((id, tid)): Path<(String, u64)>) -> Response {
+    let Some(r) = hub.room(&id) else {
+        return not_found();
+    };
+    if timers::cancel_id(&hub, &r, tid) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err(StatusCode::NOT_FOUND, "Timer nicht gefunden")
+    }
+}

@@ -1,0 +1,46 @@
+name: Firmware (ida-board)
+
+# Baut die Board-Firmware (Ordner firmware/) mit ESP-IDF. Ergebnis: ein Image zum Flashen ab Adresse 0x0.
+# Bei einem Tag "fw-v*" wird das Image zusätzlich an ein GitHub-Release gehängt (ohne Login herunterladbar).
+on:
+  push:
+    branches: [main]
+    tags: ["fw-v*"]
+    paths: ["firmware/**", ".github/workflows/firmware.yml"]
+  pull_request:
+    paths: ["firmware/**", ".github/workflows/firmware.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.4
+    defaults:
+      run:
+        working-directory: firmware
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bauen
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py merge-bin -o ida-board-full.bin
+          cp build/ida-board-full.bin build/ida-board.bin ..
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ida-board-firmware
+          path: |
+            ida-board-full.bin
+            ida-board.bin
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/fw-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ida-board-full.bin
+            ida-board.bin

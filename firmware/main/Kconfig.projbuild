@@ -1,0 +1,41 @@
+menu "IDA Board"
+
+    config IDA_WIFI_SSID
+        string "WLAN-Name (Standard, im Setup änderbar)"
+        default ""
+
+    config IDA_WIFI_PASSWORD
+        string "WLAN-Passwort (Standard, im Setup änderbar)"
+        default ""
+
+    config IDA_SERVER
+        string "Server (Host oder Host:Port, Standard, im Setup änderbar)"
+        default ""
+        help
+            Adresse des ida-server im Heimnetz, z. B. 192.168.178.10 oder 192.168.178.10:8080.
+
+    config IDA_ROOM
+        string "Raumname für neue Boards (Standard, im Setup änderbar)"
+        default ""
+
+    choice IDA_WAKE_ENGINE
+        prompt "Wake-Word-Erkennung"
+        default IDA_WAKE_WAKENET
+        help
+            Welche Erkennung auf dem Board läuft. Das Wort selbst wählst du bei WakeNet unter
+            "ESP Speech Recognition" → "Load Wake Word Model".
+
+        config IDA_WAKE_WAKENET
+            bool "WakeNet (esp-sr, fertiges Wort von Espressif)"
+
+        config IDA_WAKE_NONE
+            bool "Keins (nur Taste oder Website)"
+    endchoice
+
+    config IDA_WAKE_DET_MODE
+        int "WakeNet-Empfindlichkeit (0 = vorsichtig, 1 = normal, 2 = empfindlich)"
+        range 0 2
+        default 1
+        depends on IDA_WAKE_WAKENET
+
+endmenu

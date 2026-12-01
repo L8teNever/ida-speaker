@@ -1,0 +1,13 @@
+// WLAN: normal als Client, beim ersten Start (oder auf Wunsch) als Setup-Hotspot mit Einstellungsseite.
+#pragma once
+
+#include <stdbool.h>
+#include "settings.h"
+
+// Verbindet mit dem WLAN und wartet höchstens timeout_ms. Danach verbindet es im Hintergrund weiter.
+bool net_connect(const settings_t *s, int timeout_ms);
+bool net_connected(void);
+
+// Startet den Hotspot "IDA-Board-XXXX" mit Einstellungsseite (http://192.168.4.1).
+// Kehrt nicht zurück: nach dem Speichern oder nach 10 Minuten startet das Board neu.
+void net_setup_portal(const settings_t *current);

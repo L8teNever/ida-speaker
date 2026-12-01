@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>IDA Server</title>
+<style>
+  :root { --accent:#7fd3ff; --on-accent:#00344a; --surface:#121316; --high:#1d1f23; --highest:#282a2f;
+    --text:#e3e2e6; --muted:#9a9ca3; --bad:#f28b82; --good:#81c995; --warn:#fde293; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:#000; color:var(--text); font:15px/1.45 "Google Sans",Roboto,system-ui,sans-serif; }
+  main { max-width:820px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:24px; font-weight:500; color:var(--accent); margin:8px 0 2px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:18px; }
+  .card { background:var(--surface); border-radius:22px; padding:18px; margin-bottom:14px; }
+  .card h2 { font-size:16px; font-weight:500; margin:0 0 10px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .pill { font-size:12px; padding:2px 10px; border-radius:99px; background:var(--highest); color:var(--muted); font-weight:400; }
+  .pill.on { background:#16301f; color:var(--good); } .pill.talk { background:var(--accent); color:var(--on-accent); }
+  .pill.bad { background:#3a1f1d; color:var(--bad); } .pill.warn { background:#3a331a; color:var(--warn); }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  input[type=text], input[type=password], input[type=number], textarea {
+    width:100%; background:var(--high); color:var(--text); border:1px solid var(--highest); border-radius:12px; padding:10px 12px; font:inherit; }
+  textarea { min-height:80px; resize:vertical; }
+  input:focus, textarea:focus { outline:2px solid var(--accent); border-color:transparent; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; align-items:center; }
+  button { background:var(--highest); color:var(--text); border:0; border-radius:99px; padding:9px 16px; font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--on-accent); font-weight:500; }
+  button.danger { background:#513534; color:#ffdad6; }
+  .sw { display:flex; gap:8px; align-items:center; margin-top:12px; color:var(--muted); font-size:13px; }
+  .log { font:12px/1.5 ui-monospace,monospace; color:var(--muted); max-height:140px; overflow:auto; background:var(--high); border-radius:12px; padding:8px 10px; margin-top:12px; white-space:pre-wrap; }
+  .said b { color:var(--accent); font-weight:500; } .said { margin:2px 0; }
+  .hint { color:var(--muted); font-size:13px; } .msg { color:var(--muted); font-size:13px; }
+  details summary { cursor:pointer; color:var(--accent); margin-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>IDA Server</h1>
+  <div class="sub">Boards verbinden sich mit <code id="wsurl"></code> und bekommen automatisch einen Raum.</div>
+
+  <div class="card" id="rooms-card">
+    <h2>Räume</h2>
+    <div id="rooms"></div>
+    <div class="hint" id="norooms">Noch kein Board verbunden.</div>
+  </div>
+
+  <div class="card">
+    <h2>IDA</h2>
+    <div class="grid">
+      <div><label>Adresse des Voice-Dienstes</label><input type="text" id="s-url" placeholder="http://192.168.178.3:8086"></div>
+      <div><label>Schlüssel (für alle Räume) <span id="s-key-set" class="hint"></span></label><input type="password" id="s-key" autocomplete="off" placeholder="unverändert"></div>
+      <div><label>Access Client-ID (optional)</label><input type="text" id="s-aid"></div>
+      <div><label>Access Client-Secret <span id="s-asec-set" class="hint"></span></label><input type="password" id="s-asec" autocomplete="off" placeholder="unverändert"></div>
+    </div>
+    <label>Anweisungen an Stella (alle Räume)</label>
+    <textarea id="s-prompt"></textarea>
+    <div class="grid">
+      <div><label>Auflegen nach Stille (Sekunden)</label><input type="number" id="s-silence" min="3" max="120"></div>
+      <div><label>Längstes Gespräch (Minuten)</label><input type="number" id="s-max" min="1" max="120"></div>
+      <div><label>Sprach-Pegel (RMS)</label><input type="number" id="s-rms" min="50" max="20000"></div>
+    </div>
+    <label class="sw"><input type="checkbox" id="s-home"> Smart Home ohne Nachfrage schalten</label>
+    <label class="sw"><input type="checkbox" id="s-tones"> Signaltöne</label>
+    <div class="row"><button class="primary" id="s-save">Speichern</button><span class="msg" id="s-msg"></span></div>
+    <p class="hint">Jeder Raum meldet sich bei IDA mit seinem Gerätenamen (siehe Raum). Er muss in <code>VOICE_DEVICES</code> von IDA stehen.</p>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (method, url, body) => {
+  const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+};
+$('wsurl').textContent = 'ws://' + location.host + '/board';
+const STATE = { idle: ['bereit', ''], muted: ['stumm', 'warn'], connecting: ['verbindet', 'talk'], listening: ['hört zu', 'talk'], talking: ['spricht', 'talk'] };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const cards = new Map();
+let settingsLoaded = false;
+
+function field(label, input) { const w = el('div'); w.append(el('label', '', label), input); return w; }
+
+function makeCard(r) {
+  const c = { id: r.id, root: el('div', 'card') };
+  c.title = el('h2'); c.name = el('span'); c.conn = el('span', 'pill'); c.st = el('span', 'pill'); c.ring = el('span', 'pill warn', 'klingelt');
+  c.title.append(c.name, c.conn, c.st, c.ring);
+  c.last = el('div', 'hint');
+  c.timers = el('div', 'hint');
+  c.said = el('div');
+  c.log = el('div', 'log');
+  c.fName = el('input'); c.fName.type = 'text';
+  c.fDev = el('input'); c.fDev.type = 'text';
+  c.fKey = el('input'); c.fKey.type = 'password'; c.fKey.placeholder = 'wie allgemein'; c.fKey.autocomplete = 'off';
+  c.fVol = el('input'); c.fVol.type = 'number'; c.fVol.min = 0; c.fVol.max = 100;
+  c.fPrompt = el('textarea');
+  const grid = el('div', 'grid');
+  grid.append(field('Name', c.fName), field('Gerätename bei IDA', c.fDev), field('Eigener Schlüssel (optional)', c.fKey), field('Lautstärke (%)', c.fVol));
+  const lblPrompt = el('label', '', 'Anweisungen an Stella nur für diesen Raum');
+  const msg = el('span', 'msg');
+  const flash = (t) => { msg.textContent = t; setTimeout(() => (msg.textContent = ''), 3000); };
+  const act = (fn) => async () => { try { await fn(); } catch (e) { flash(e.message); } };
+  const bStart = el('button', 'primary', 'Gespräch testen'); bStart.onclick = act(() => api('POST', `/api/rooms/${r.id}/start`));
+  const bStop = el('button', '', 'Beenden'); bStop.onclick = act(() => api('POST', `/api/rooms/${r.id}/stop`));
+  c.bMute = el('button', '', 'Stumm'); c.bMute.onclick = act(() => api('POST', `/api/rooms/${r.id}/mute`, { muted: !c.muted }));
+  const bSave = el('button', '', 'Speichern');
+  bSave.onclick = act(async () => {
+    await api('PUT', `/api/rooms/${r.id}`, { name: c.fName.value, device_name: c.fDev.value, device_key: c.fKey.value, prompt: c.fPrompt.value, volume: Number(c.fVol.value) });
+    c.fKey.value = ''; flash('Gespeichert');
+  });
+  const bDel = el('button', 'danger', 'Raum löschen');
+  bDel.onclick = act(async () => { if (confirm(`Raum „${c.name.textContent}“ löschen?`)) { await api('DELETE', `/api/rooms/${r.id}`); c.root.remove(); cards.delete(r.id); } });
+  const row = el('div', 'row'); row.append(bSave, bDel);
+  const det = el('details'); det.append(el('summary', '', 'Einstellungen'), grid, lblPrompt, c.fPrompt, row);
+  const top = el('div', 'row'); top.append(bStart, bStop, c.bMute, msg);
+  c.root.append(c.title, c.last, c.timers, top, c.said, c.log, det);
+  c.fName.value = r.name; c.fDev.value = r.device_name; c.fVol.value = r.volume; c.fPrompt.value = r.prompt;
+  return c;
+}
+
+function update(c, r) {
+  c.muted = r.muted;
+  c.name.textContent = r.name;
+  c.conn.textContent = r.connected ? 'Board verbunden' : 'Board offline';
+  c.conn.className = 'pill ' + (r.connected ? 'on' : 'bad');
+  const [t, cls] = STATE[r.state] || [r.state, ''];
+  c.st.textContent = t; c.st.className = 'pill ' + cls;
+  c.ring.style.display = r.ringing ? '' : 'none';
+  c.bMute.textContent = r.muted ? 'Nicht mehr stumm' : 'Stumm';
+  c.last.textContent = r.last_result ? 'Zuletzt: ' + r.last_result : 'Noch kein Gespräch.';
+  c.timers.textContent = r.timers.length ? 'Timer: ' + r.timers.map((x) => `${x.label} (${new Date(x.due * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})`).join(', ') : '';
+  c.said.replaceChildren(...r.texts.map((x) => { const d = el('div', 'said'); d.append(el('b', '', x.who + ': '), document.createTextNode(x.text)); return d; }));
+  c.log.textContent = r.logs.join('\n');
+}
+
+async function refresh() {
+  try {
+    const s = await api('GET', '/api/state');
+    const box = $('rooms');
+    for (const r of s.rooms) {
+      let c = cards.get(r.id);
+      if (!c) { c = makeCard(r); cards.set(r.id, c); box.append(c.root); }
+      update(c, r);
+    }
+    for (const [id, c] of cards) if (!s.rooms.some((r) => r.id === id)) { c.root.remove(); cards.delete(id); }
+    $('norooms').style.display = cards.size ? 'none' : '';
+    if (!settingsLoaded) {
+      settingsLoaded = true; const x = s.settings;
+      $('s-url').value = x.ida_url; $('s-aid').value = x.access_client_id; $('s-prompt').value = x.prompt;
+      $('s-silence').value = x.silence_end_s; $('s-max').value = x.max_minutes; $('s-rms').value = x.speech_rms;
+      $('s-home').checked = x.smart_home; $('s-tones').checked = x.tones;
+      $('s-key-set').textContent = x.device_key_set ? '(gesetzt)' : '(fehlt)';
+      $('s-asec-set').textContent = x.access_secret_set ? '(gesetzt)' : '';
+    }
+  } catch (e) { /* Server kurz weg */ }
+}
+
+$('s-save').onclick = async () => {
+  try {
+    await api('PUT', '/api/settings', {
+      ida_url: $('s-url').value, device_key: $('s-key').value, access_client_id: $('s-aid').value, access_client_secret: $('s-asec').value,
+      prompt: $('s-prompt').value, smart_home: $('s-home').checked, tones: $('s-tones').checked,
+      silence_end_s: Number($('s-silence').value), max_minutes: Number($('s-max').value), speech_rms: Number($('s-rms').value),
+    });
+    $('s-key').value = ''; $('s-asec').value = ''; settingsLoaded = false; $('s-msg').textContent = 'Gespeichert';
+    setTimeout(() => ($('s-msg').textContent = ''), 3000);
+  } catch (e) { $('s-msg').textContent = e.message; }
+};
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

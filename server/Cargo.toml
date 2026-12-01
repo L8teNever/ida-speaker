@@ -1,0 +1,27 @@
+[package]
+name = "ida-server"
+version = "0.1.0"
+edition = "2024"
+description = "IDA-Server fürs Zuhause: nimmt Sprach-Boards (ESP32) entgegen, ein Raum pro Board, Gespräch mit IDA"
+license = "MIT"
+publish = false
+
+# Eigenständig, nicht Teil des Pi-Pakets im Ordner darüber (kein Vosk, kein Echo-Filter, keine Soundkarte)
+[workspace]
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

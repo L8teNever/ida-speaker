@@ -1,0 +1,21 @@
+# Auf dem Server zuhause: `docker compose up -d`, dann http://<server>:8080 öffnen.
+# Alle Boards verbinden sich mit ws://<server>:8080/board und bekommen automatisch je einen Raum.
+# Einstellungen (IDA-Adresse, Schlüssel) macht man auf der Website; sie liegen im Volume /data.
+services:
+  ida-server:
+    image: ghcr.io/l8tenever/ida-server:latest
+    # Bis das Image gebaut ist (CI nach dem ersten Push): statt "image" lokal bauen mit "build: ."
+    container_name: ida-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ida-server:/data
+    environment:
+      - TZ=${TZ:-Europe/Berlin}
+      - RUST_LOG=${RUST_LOG:-info}
+      # Optional: füllt die Felder, solange sie auf der Website leer sind
+      # - IDA_URL=http://192.168.178.3:8086
+      # - IDA_DEVICE_KEY=
+volumes:
+  ida-server:
