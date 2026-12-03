@@ -202,8 +202,10 @@ async fn gespraech_mit_takt_und_stopp() {
             .position(|x| *x == s)
             .unwrap_or_else(|| panic!("{s} fehlt in {states:?}"))
     };
+    // „connecting“ kann fehlen, wenn das gespielte IDA schneller antwortet als ein 20-ms-Takt
+    let connecting_ok = !states.contains(&"connecting") || pos("connecting") < pos("listening");
     assert!(
-        pos("connecting") < pos("listening") && pos("listening") < pos("talking"),
+        connecting_ok && pos("listening") < pos("talking"),
         "{states:?}"
     );
     assert_eq!(states.last(), Some(&"idle"), "{states:?}");

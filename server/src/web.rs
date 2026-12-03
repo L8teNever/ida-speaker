@@ -32,6 +32,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/rooms/{id}/stop", post(stop))
         .route("/api/rooms/{id}/mute", post(mute))
         .route("/api/rooms/{id}/timers/{tid}", delete(delete_timer))
+        .route("/api/rooms/{id}/music", post(music))
+        .route("/api/spotify/login", post(spotify_login))
+        .route("/api/spotify/code", post(spotify_code))
+        .route("/api/spotify/logout", post(spotify_logout))
         .with_state(hub)
 }
 
@@ -56,6 +60,7 @@ fn room_json(r: &Room) -> Value {
         "last_result": i.last_result,
         "last_call_at": i.last_call_at,
         "stats": i.stats,
+        "spotify": r.spotify.lock().unwrap().clone(),
         "texts": i.texts.iter().map(|(w, t)| json!({ "who": w, "text": t })).collect::<Vec<_>>(),
         "logs": i.logs.iter().rev().take(40).collect::<Vec<_>>(),
         "timers": r.timer_list().iter().map(|t| json!({ "id": t.id, "label": t.label, "due": t.due, "alarm": t.alarm })).collect::<Vec<_>>(),
@@ -78,6 +83,7 @@ async fn state(State(hub): Hubs) -> Json<Value> {
             "speech_rms": s.speech_rms,
             "tones": s.tones,
         },
+        "spotify": { "user": hub.spotify.user() },
         "rooms": hub.rooms().iter().map(|r| room_json(r)).collect::<Vec<_>>(),
     }))
 }
@@ -230,4 +236,54 @@ async fn delete_timer(State(hub): Hubs, Path((id, tid)): Path<(String, u64)>) ->
     } else {
         err(StatusCode::NOT_FOUND, "Timer nicht gefunden")
     }
+}
+
+#[derive(Deserialize)]
+struct MusicIn {
+    action: String,
+    #[serde(default)]
+    value: Option<i64>,
+    #[serde(default)]
+    uri: String,
+}
+
+/// Spotify im Raum steuern (Website): play, pause, next, prev, volume …
+async fn music(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<MusicIn>) -> Response {
+    let Some(r) = hub.room(&id) else {
+        return not_found();
+    };
+    let Some(c) = crate::spotify::Ctrl::parse(&i.action, i.value, &i.uri) else {
+        return err(StatusCode::BAD_REQUEST, "Unbekannter Befehl");
+    };
+    if r.music(c) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err(
+            StatusCode::CONFLICT,
+            "Spotify ist in diesem Raum nicht verbunden",
+        )
+    }
+}
+
+/// Neuer Anmelde-Link für Spotify.
+async fn spotify_login(State(hub): Hubs) -> Json<Value> {
+    Json(json!({ "url": hub.spotify.login_url() }))
+}
+
+#[derive(Deserialize)]
+struct CodeIn {
+    url: String,
+}
+
+/// Weiterleitungs-Adresse nach der Spotify-Anmeldung einlösen.
+async fn spotify_code(State(hub): Hubs, Json(i): Json<CodeIn>) -> Response {
+    match hub.spotify.finish(&i.url).await {
+        Ok(user) => Json(json!({ "ok": true, "user": user })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+    }
+}
+
+async fn spotify_logout(State(hub): Hubs) -> Json<Value> {
+    hub.spotify.logout();
+    Json(json!({ "ok": true }))
 }

@@ -121,6 +121,8 @@ async function boot() {
   if (!st.logged_in) return authScreen(false);
   await refresh();
   if (S && !S.config.ida.setup_done) tab = "setup";
+  // Über das Einrichtungs-WLAN gleich zur WLAN-Auswahl
+  if (S && S.wifi && S.wifi.hotspot && !window.__hsShown) { window.__hsShown = true; tab = "wifi"; wifiData = null; loadWifi(); }
   render();
   stateTimer = setInterval(async () => { await refresh(); renderLive(); }, 2500);
   levelTimer = setInterval(pollLevel, 200);

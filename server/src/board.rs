@@ -18,7 +18,8 @@
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
 //! - `{"type":"volume","value":70}`
 //!
-//! Zum Board (Binär): Wiedergabe-PCM, 16 kHz, mono, 16 Bit, little endian, schon im Echtzeit-Takt (640-Byte-Blöcke zu 20 ms).
+//! Zum Board (Binär): Wiedergabe-PCM (Stimme, Töne und Spotify gemischt), 16 kHz, mono, 16 Bit, little endian,
+//! schon im Echtzeit-Takt (640-Byte-Blöcke zu 20 ms).
 
 use crate::call::Cmd;
 use crate::room::{Hub, Out, Room};

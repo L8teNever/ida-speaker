@@ -8,6 +8,7 @@ mod config;
 mod dsp;
 mod mixer;
 mod room;
+mod spotify;
 mod timers;
 mod tones;
 mod web;

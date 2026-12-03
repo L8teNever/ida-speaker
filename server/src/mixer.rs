@@ -1,6 +1,6 @@
 //! Taktgeber pro Raum: IDA schickt Stimme schneller als in Echtzeit, das Board hat nur einen kleinen Puffer.
 //! Darum geht der Ton in 20-ms-Blöcken im Echtzeit-Takt zum Board. So wirkt „Stopp“ sofort,
-//! und die Warteschlange zeigt, ob gerade etwas gespielt wird.
+//! und die Warteschlange zeigt, ob gerade etwas gespielt wird. Spotify-Musik wird dabei daruntergemischt.
 
 use crate::room::Room;
 use std::sync::Arc;
@@ -14,6 +14,7 @@ pub async fn run(room: Arc<Room>) {
         if !room.connected() {
             // Ohne Board gibt es niemanden, der zuhört: nichts anstauen
             room.clear_queue_quiet();
+            room.drop_music_block();
             continue;
         }
         room.pump();

@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
+/// Solange ein Verbindungsversuch über die Website läuft, lässt der Wächter den Hotspot in Ruhe.
+pub static CONNECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Name der Hotspot-Verbindung in NetworkManager.
 pub const HOTSPOT: &str = "ida-speaker-setup";
 
@@ -431,7 +434,7 @@ pub async fn forget(ssid: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn hotspot_up(ssid: &str, password: &str) -> anyhow::Result<()> {
+pub async fn hotspot_up(ssid: &str, password: &str) -> anyhow::Result<()> {
     let _ = nmcli(&["connection", "delete", HOTSPOT]).await;
     nmcli(&[
         "device", "wifi", "hotspot", "con-name", HOTSPOT, "ssid", ssid, "password", password,
@@ -464,6 +467,9 @@ pub async fn run(app: Arc<App>) {
     let mut noinet_since: Option<Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(15)).await;
+        if CONNECTING.load(std::sync::atomic::Ordering::Relaxed) {
+            continue;
+        }
         let cfg = app.cfg().wifi;
         let grace = Duration::from_secs(cfg.hotspot_after_s.clamp(30, 3600));
         let st = status().await;

@@ -52,8 +52,8 @@ pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
         .into_iter()
         .map(|t| serde_json::json!({ "label": t.label, "due": t.due, "alarm": t.alarm }))
         .collect();
-    // Musik gibt es auf diesem Server noch nicht: kein Spotify-Gerät melden
-    serde_json::json!({ "prompt": prompt, "smart_home": s.smart_home, "spotify": "", "timers": timers })
+    // Name in der Spotify-App (leer, solange Spotify hier nicht verbunden ist): dann steuert IDA dieses Gerät
+    serde_json::json!({ "prompt": prompt, "smart_home": s.smart_home, "spotify": room.spotify_name(), "timers": timers })
 }
 
 /// Holt ein Ticket (gilt eine Minute).
@@ -173,6 +173,11 @@ struct ServerMsg {
     label: String,
     #[serde(default)]
     alarm: bool,
+    // "music": Spotify steuern (action = play, pause, next, volume, load …)
+    #[serde(default)]
+    value: Option<i64>,
+    #[serde(default)]
+    uri: String,
 }
 
 /// So schickt IDA Stellas Stimme (PCM 24 kHz).
@@ -362,7 +367,14 @@ async fn talk(
                                 }
                                 _ => room.log(format!("Timer: unbekannter Befehl {}", m.action)),
                             },
-                            "music" => room.log("Musik: gibt es auf diesem Server noch nicht"),
+                            "music" => {
+                                let msg = match crate::spotify::Ctrl::parse(&m.action, m.value, &m.uri).map(|c| room.music(c)) {
+                                    Some(true) => format!("Musik: {}", m.action),
+                                    Some(false) => "Musik: Spotify ist in diesem Raum nicht verbunden".into(),
+                                    None => format!("Musik: unbekannter Befehl {}", m.action),
+                                };
+                                room.log(msg);
+                            }
                             "end" => {
                                 outcome = if m.reason.is_empty() { "aufgelegt".into() } else { m.reason };
                                 ending.get_or_insert_with(Instant::now);

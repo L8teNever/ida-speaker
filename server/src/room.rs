@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 /// Was zum Board geht.
 pub enum Out {
     Text(String),
-    /// PCM, 24 kHz, mono, 16 Bit, little endian.
+    /// PCM, 16 kHz, mono, 16 Bit, little endian.
     Pcm(Vec<u8>),
 }
 
@@ -38,6 +38,18 @@ struct Voice {
     queue: VecDeque<i16>,
     busy_until_ms: u64,
 }
+
+/// Musik (Spotify), wird beim Abschicken unter die Stimme gemischt.
+struct Music {
+    queue: VecDeque<i16>,
+    /// Aktuelle Lautstärke der Musik (0–1), läuft weich auf das Ziel zu.
+    gain: f32,
+}
+
+/// So laut bleibt die Musik während eines Gesprächs oder beim Klingeln.
+const MUSIC_DUCK: f32 = 0.15;
+/// Pro Sample so viel näher ans Ziel (ca. 30 ms Übergang, damit nichts knackt).
+const MUSIC_RAMP: f32 = 0.002;
 
 /// So viel Ton liegt nach dem letzten Block noch im Puffer des Boards.
 const BOARD_BUFFER_MS: u64 = 300;
@@ -84,6 +96,11 @@ pub struct Room {
     pub ringing: AtomicBool,
     /// Raum wurde gelöscht: seine Aufgaben enden.
     pub removed: AtomicBool,
+    music: Mutex<Music>,
+    /// Spotify-Gerät des Raums (Zustand für Website und Ticket).
+    pub spotify: Mutex<crate::spotify::Status>,
+    /// Befehle an das Spotify-Gerät, solange es verbunden ist.
+    pub spotify_tx: Mutex<Option<mpsc::UnboundedSender<crate::spotify::Ctrl>>>,
 }
 
 pub struct Hub {
@@ -94,6 +111,8 @@ pub struct Hub {
     /// Optionaler Schlüssel für Boards (`BOARD_TOKEN`). Leer = kein Schlüssel (Heimnetz).
     /// Nötig, wenn der Server übers Internet erreichbar ist.
     pub board_token: Mutex<String>,
+    /// Spotify-Konto des Servers (eins für alle Räume).
+    pub spotify: crate::spotify::Account,
 }
 
 pub fn now_s() -> u64 {
@@ -120,6 +139,7 @@ impl Hub {
     pub fn load(dir: PathBuf) -> Arc<Self> {
         let hub = Arc::new(Self {
             settings: Mutex::new(Settings::load(&dir)),
+            spotify: crate::spotify::Account::new(&dir),
             dir,
             rooms: Mutex::new(BTreeMap::new()),
             next_timer_id: AtomicU64::new(1),
@@ -164,10 +184,17 @@ impl Hub {
             timers: Mutex::new(Vec::new()),
             ringing: AtomicBool::new(false),
             removed: AtomicBool::new(false),
+            music: Mutex::new(Music {
+                queue: VecDeque::new(),
+                gain: 1.0,
+            }),
+            spotify: Mutex::new(Default::default()),
+            spotify_tx: Mutex::new(None),
         });
         self.rooms.lock().unwrap().insert(cfg.id, room.clone());
         tokio::spawn(crate::call::run(self.clone(), room.clone(), cmd_rx));
         tokio::spawn(crate::mixer::run(room.clone()));
+        tokio::spawn(crate::spotify::run(self.clone(), room.clone()));
         room
     }
 
@@ -210,6 +237,7 @@ impl Hub {
         if let Some(r) = &gone {
             r.removed.store(true, Ordering::Relaxed);
             r.ringing.store(false, Ordering::Relaxed);
+            *r.spotify_tx.lock().unwrap() = None;
             let _ = r.cmd.send(Cmd::Quit);
             r.detach_all();
         }
@@ -388,15 +416,83 @@ impl Room {
         !v.queue.is_empty() || v.busy_until_ms > now_ms()
     }
 
-    /// Schickt den nächsten Block (höchstens 20 ms) zum Board, falls etwas in der Warteschlange liegt.
+    /// Schickt den nächsten Block (höchstens 20 ms) zum Board: Stimme und Musik gemischt. Während eines
+    /// Gesprächs oder beim Klingeln wird die Musik leiser.
     pub fn pump(&self) {
+        let target = if *self.call.lock().unwrap() != CallPhase::Idle
+            || self.ringing.load(Ordering::Relaxed)
+        {
+            MUSIC_DUCK
+        } else {
+            1.0
+        };
         let mut v = self.voice.lock().unwrap();
-        let n = v.queue.len().min(BLOCK);
+        let mut m = self.music.lock().unwrap();
+        let nv = v.queue.len().min(BLOCK);
+        let nm = m.queue.len().min(BLOCK);
+        let n = nv.max(nm);
         if n == 0 {
+            m.gain = target;
             return;
         }
-        let bytes: Vec<u8> = v.queue.drain(..n).flat_map(|s| s.to_le_bytes()).collect();
+        let mut bytes = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let voice = if i < nv {
+                v.queue.pop_front().unwrap_or(0)
+            } else {
+                0
+            } as f32;
+            let music = if i < nm {
+                m.queue.pop_front().unwrap_or(0)
+            } else {
+                0
+            } as f32;
+            m.gain += (target - m.gain) * MUSIC_RAMP;
+            let s = (voice + music * m.gain).clamp(-32768.0, 32767.0) as i16;
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
         self.send(Out::Pcm(bytes));
+    }
+
+    // ---- Musik ----
+
+    /// Musik-Samples, die noch auf das Abschicken warten.
+    pub fn music_len(&self) -> usize {
+        self.music.lock().unwrap().queue.len()
+    }
+
+    pub fn push_music(&self, samples: &[i16]) {
+        self.music
+            .lock()
+            .unwrap()
+            .queue
+            .extend(samples.iter().copied());
+    }
+
+    /// Ohne Board: einen Block Musik verwerfen. So läuft das Lied im Echtzeit-Takt weiter, statt zu rasen.
+    pub fn drop_music_block(&self) {
+        let mut m = self.music.lock().unwrap();
+        let n = m.queue.len().min(BLOCK);
+        m.queue.drain(..n);
+    }
+
+    /// Befehl an das Spotify-Gerät. `false` = es ist gerade nicht verbunden.
+    pub fn music(&self, c: crate::spotify::Ctrl) -> bool {
+        self.spotify_tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|tx| tx.send(c).is_ok())
+    }
+
+    /// Name in der Spotify-App, wenn das Gerät verbunden ist (geht mit dem Ticket an IDA).
+    pub fn spotify_name(&self) -> String {
+        let s = self.spotify.lock().unwrap();
+        if s.running {
+            s.name.clone()
+        } else {
+            String::new()
+        }
     }
 
     // ---- Timer ----
@@ -409,5 +505,61 @@ impl Room {
 
     pub fn set_call_phase(&self, p: CallPhase) {
         *self.call.lock().unwrap() = p;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pcm(o: Out) -> Vec<i16> {
+        match o {
+            Out::Pcm(b) => b
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c))
+                .collect(),
+            Out::Text(t) => panic!("Text statt Ton: {t}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn musik_unter_der_stimme_und_leiser_im_gespraech() {
+        let dir = std::env::temp_dir().join(format!("ida-mix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = Hub::load(dir.clone());
+        let room = hub.room_for("aa", "Test").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        room.attach(tx);
+
+        // Nur Musik: kommt unverändert an, höchstens 20 ms pro Block
+        room.push_music(&[1000; 500]);
+        room.pump();
+        let b = pcm(rx.try_recv().unwrap());
+        assert_eq!(b.len(), BLOCK);
+        assert!(b.iter().all(|&s| s == 1000));
+        assert_eq!(room.music_len(), 500 - BLOCK);
+
+        // Stimme und Musik zusammen
+        room.play(&[2000; BLOCK]);
+        room.pump();
+        let b = pcm(rx.try_recv().unwrap());
+        assert_eq!(b.len(), BLOCK);
+        assert_eq!(b[0], 3000);
+        assert_eq!(b[179], 3000);
+        assert_eq!(b[180], 2000); // Musik zu Ende, Stimme läuft weiter
+
+        // Im Gespräch wird die Musik weich leiser
+        room.set_call_phase(CallPhase::Active);
+        room.push_music(&[10_000; BLOCK * 10]);
+        let mut last = Vec::new();
+        for _ in 0..10 {
+            room.pump();
+            last = pcm(rx.try_recv().unwrap());
+        }
+        let end = *last.last().unwrap() as f32;
+        assert!((end - 10_000.0 * MUSIC_DUCK).abs() < 100.0, "{end}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

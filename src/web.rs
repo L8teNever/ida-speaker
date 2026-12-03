@@ -67,6 +67,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/spotify/{action}", post(spotify_ctrl))
         .route("/api/timer/stop", post(timer_stop))
         .route("/api/timer/{id}/delete", post(timer_delete))
+        .fallback(|| async { axum::response::Redirect::temporary("/") })
         .with_state(app)
 }
 
@@ -582,24 +583,36 @@ async fn wifi_connect(State(app): S, headers: HeaderMap, Json(w): Json<WifiConne
     if on_hotspot {
         // Die Seite läuft gerade über das Einrichtungs-WLAN: erst antworten, dann umschalten
         let app2 = app.clone();
+        crate::wifi::CONNECTING.store(true, Ordering::Relaxed);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            match crate::wifi::connect(&w.ssid, &w.password).await {
+            let res = crate::wifi::connect(&w.ssid, &w.password).await;
+            match res {
                 Ok(_) => {
                     app2.log(format!("Mit „{}“ verbunden", w.ssid));
-                    // Der Wartungsmodus würde das Einrichtungs-WLAN sofort wieder öffnen
+                    // Es hat geklappt: Wartungsmodus aus, sonst würde das Einrichtungs-WLAN sofort wieder aufgehen
                     let mut cfg = app2.cfg();
                     if cfg.wifi.maintenance {
                         cfg.wifi.maintenance = false;
                         let _ = app2.save_config(cfg);
                     }
                 }
-                Err(e) => app2.log(format!("WLAN „{}“: {e:#}", w.ssid)),
+                Err(e) => {
+                    app2.log(format!("WLAN „{}“: {e:#} – Einrichtungs-WLAN geht wieder auf", w.ssid));
+                    // Fehlgeschlagen: sofort wieder das Einrichtungs-WLAN, damit die Seite erreichbar bleibt
+                    let cfg = app2.cfg().wifi;
+                    if let Err(e) =
+                        crate::wifi::hotspot_up(&cfg.hotspot_ssid, &cfg.hotspot_password).await
+                    {
+                        app2.log(format!("Einrichtungs-WLAN geht nicht: {e}"));
+                    }
+                }
             }
+            crate::wifi::CONNECTING.store(false, Ordering::Relaxed);
         });
         let host = app.status.lock().unwrap().wifi.hostname.clone();
         return Json(json!({ "ok": true, "message": format!(
-            "Verbinde … Das Einrichtungs-WLAN geht jetzt aus. Verbinde dein Handy wieder mit deinem WLAN und öffne http://{}.local:8080. Klappt es nicht, ist das Einrichtungs-WLAN nach ein paar Minuten wieder da.",
+            "Verbinde … Das Einrichtungs-WLAN geht jetzt aus. Verbinde dein Handy wieder mit deinem WLAN und öffne http://{}.local:8080. Klappt es nicht (z. B. falsches Passwort), geht das Einrichtungs-WLAN nach etwa einer Minute wieder auf.",
             if host.is_empty() { "raspberrypi" } else { &host }) })).into_response();
     }
     match crate::wifi::connect(&w.ssid, &w.password).await {

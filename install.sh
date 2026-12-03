@@ -78,12 +78,17 @@ printf '#!/bin/sh\n# Holt das neueste ida-speaker-Image und startet den Containe
 echo "» Lade $IMAGE …"
 $SUDO docker pull "$IMAGE"
 fi
+# Einrichtungs-WLAN: alle Adressen auf den Pi lenken, damit das Handy die Seite von selbst öffnet (gilt nur im Hotspot)
+if [ -d /etc/NetworkManager ]; then
+  $SUDO mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+  printf 'address=/#/10.42.0.1\n' | $SUDO tee /etc/NetworkManager/dnsmasq-shared.d/ida-speaker-portal.conf >/dev/null
+fi
 $SUDO docker rm -f ida-speaker >/dev/null 2>&1 || true
 $SUDO docker run -d --name ida-speaker --restart unless-stopped \
   --device /dev/snd --device /dev/net/tun --cap-add NET_ADMIN \
   --sysctl net.ipv4.conf.all.src_valid_mark=1 \
   -e TZ="${TZ:-Europe/Berlin}" \
-  -p 8080:8080 \
+  -p 8080:8080 -p 80:8080 \
   -v ida-speaker:/data -v ida-speaker-warp:/var/lib/cloudflare-warp \
   -v /run/dbus/system_bus_socket:/run/host-dbus/system_bus_socket \
   -v /etc/hostname:/etc/host-hostname:ro \

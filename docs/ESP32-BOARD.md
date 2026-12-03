@@ -32,7 +32,7 @@ Board (ESP32-S3)                         Server (Docker, ein Container)
   an das Board weiter. Dadurch bleibt der Puffer des Boards klein und „Stopp“ wirkt sofort.
 - Bricht das Board ab, endet das Gespräch. Meldet sich dasselbe Board neu, ersetzt die neue Verbindung die alte.
 - Getestet: Ende-zu-Ende-Tests mit simuliertem Board und gespieltem IDA (`cargo test` in `server/`).
-- **Noch nicht drin: Spotify/Musik** (siehe unten). IDA bekommt kein Spotify-Gerät gemeldet und sagt dann auch keins an.
+- **Spotify** (siehe unten): jeder Raum ist ein eigenes Spotify-Connect-Gerät im Server, die Musik wird unter die Stimme gemischt.
 
 Gerätename bei IDA: jeder Raum meldet sich mit seinem eigenen Namen (Standard: Raumname in Kleinbuchstaben,
 änderbar auf der Website) und dem gemeinsamen Schlüssel (pro Raum überschreibbar). Jeder Name muss in `VOICE_DEVICES`
@@ -61,16 +61,19 @@ Zum Board (Text/JSON):
 Zum Board (Binär): Wiedergabe-PCM (Stimme, Signaltöne, Klingeln), 16 kHz, mono, 16 Bit, little endian,
 im Echtzeit-Takt in 20-ms-Blöcken (640 Bytes). Das Board spielt mit etwa 150–250 ms Puffer.
 
-## Spotify (noch offen)
+## Spotify
 
-Heute (Pi): Soloist → virtuelle Soundkarte → `parec` → Mischer → Lautsprecher. Für den Server gilt:
-- Pro Raum eine eigene Soloist-Instanz (eigener Name in der Spotify-App, eigenes Konto, eigener Zustandsordner und Port,
-  eigene virtuelle Soundkarte). So kann jeder Raum etwas anderes spielen.
-- Der Mischer bekommt eine Musik-Warteschlange pro Raum; beim Wake-Word wird die Musik leiser.
-- Soloist braucht Host-Netzwerk, damit die Spotify-App es findet. Ob mehrere Instanzen auf einem Host sauber
-  nebeneinander laufen (mDNS, Ports, Schlüssel), ist **nicht getestet**.
-- IDA-Musikbefehle gehen heute an Simons Konto; für Räume mit anderem Konto muss festgelegt werden, wie IDA den Raum anspricht.
-- Gleiche Musik in mehreren Räumen (Gruppe) braucht Zeitstempel und eine gemeinsame Uhr: eigener, späterer Schritt.
+Im Server (`server/src/spotify.rs`, librespot als Bibliothek), ohne Änderung an der Firmware:
+- Ein Spotify-Konto für den Server: einmal auf der Website anmelden (OAuth mit PKCE, Weiterleitung auf
+  `http://127.0.0.1:5588/login`, die Adresse wird auf der Website eingefügt). Zugangsdaten liegen in `/data/spotify/`.
+- Pro Raum ein Spotify-Connect-Gerät mit dem Raumnamen. Es meldet sich über Spotifys Server an, nicht per mDNS im WLAN.
+  Deshalb geht das auch, wenn der Server nicht im Heimnetz steht.
+- Musik: 44,1 kHz Stereo → 16 kHz mono → Musik-Warteschlange des Raums. Der Mischer mischt sie unter Stimme und Töne. Während
+  eines Gesprächs oder beim Klingeln wird sie leiser (15 %). Ohne Board läuft sie im Echtzeit-Takt ins Leere.
+- IDA bekommt beim Ticket den Spotify-Namen des Raums, `music`-Befehle (play, pause, next, volume, load …) gehen an das Gerät.
+- Mit einem Konto spielt immer nur ein Gerät zur selben Zeit (Spotify-Regel). Mehrere Konten und eine Gruppe mit
+  gemeinsamer Uhr sind spätere Schritte.
+- Klang: Das Board bekommt nur 16 kHz. Für bessere Musik müsste die Wiedergabe-Strecke zum Board eine höhere Rate bekommen.
 
 ## Firmware auf dem Board (`firmware/`, gebaut, ungetestet)
 
@@ -92,7 +95,7 @@ ohne Wort geht ein Gespräch per Taste oder über die Website.
 
 1. ~~Server-Image und `/board`-Protokoll mit Tests~~ (fertig, `server/`)
 2. ~~Firmware~~ (gebaut, `firmware/`); am Board testen, sobald es da ist
-3. Spotify zum Board, mehrere Räume testen
+3. ~~Spotify zum Board~~ (im Server, am Board ungetestet), mehrere Räume testen
 4. Eigenes Wake-Word
 5. Später: Gruppe
 

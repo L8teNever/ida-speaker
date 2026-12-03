@@ -47,6 +47,21 @@
   </div>
 
   <div class="card">
+    <h2>Spotify <span class="pill" id="sp-state"></span></h2>
+    <p class="hint">Jeder Raum erscheint in der Spotify-App als eigener Lautsprecher (mit seinem Namen) und IDA kann dort Musik abspielen. Braucht Spotify Premium. Einmal für alle Räume anmelden:</p>
+    <div id="sp-out">
+      <div class="row"><button class="primary" id="sp-login">Bei Spotify anmelden</button></div>
+      <div id="sp-step2" style="display:none">
+        <p class="hint">Nach der Anmeldung zeigt der Browser eine Seite, die nicht lädt (Adresse beginnt mit <code>http://127.0.0.1:5588/login?code=</code>). Das ist richtig so: diese Adresse komplett kopieren und hier einfügen.</p>
+        <input type="text" id="sp-code" placeholder="http://127.0.0.1:5588/login?code=…">
+        <div class="row"><button class="primary" id="sp-send">Anmeldung abschließen</button></div>
+      </div>
+    </div>
+    <div class="row" id="sp-in" style="display:none"><button class="danger" id="sp-logout">Abmelden</button></div>
+    <div class="row"><span class="msg" id="sp-msg"></span></div>
+  </div>
+
+  <div class="card">
     <h2>IDA</h2>
     <div class="grid">
       <div><label>Adresse des Voice-Dienstes</label><input type="text" id="s-url" placeholder="http://192.168.178.3:8086"></div>
@@ -90,6 +105,8 @@ function makeCard(r) {
   c.last = el('div', 'hint');
   c.timers = el('div', 'hint');
   c.said = el('div');
+  c.sp = el('div', 'hint');
+  c.spRow = el('div', 'row');
   c.log = el('div', 'log');
   c.fName = el('input'); c.fName.type = 'text';
   c.fDev = el('input'); c.fDev.type = 'text';
@@ -102,6 +119,9 @@ function makeCard(r) {
   const msg = el('span', 'msg');
   const flash = (t) => { msg.textContent = t; setTimeout(() => (msg.textContent = ''), 3000); };
   const act = (fn) => async () => { try { await fn(); } catch (e) { flash(e.message); } };
+  for (const [label, action] of [['⏮', 'prev'], ['⏯', 'toggle'], ['⏭', 'next'], ['Leiser', 'quieter'], ['Lauter', 'louder']]) {
+    const b = el('button', '', label); b.onclick = act(() => api('POST', `/api/rooms/${r.id}/music`, { action })); c.spRow.append(b);
+  }
   const bStart = el('button', 'primary', 'Gespräch testen'); bStart.onclick = act(() => api('POST', `/api/rooms/${r.id}/start`));
   const bStop = el('button', '', 'Beenden'); bStop.onclick = act(() => api('POST', `/api/rooms/${r.id}/stop`));
   c.bMute = el('button', '', 'Stumm'); c.bMute.onclick = act(() => api('POST', `/api/rooms/${r.id}/mute`, { muted: !c.muted }));
@@ -115,7 +135,7 @@ function makeCard(r) {
   const row = el('div', 'row'); row.append(bSave, bDel);
   const det = el('details'); det.append(el('summary', '', 'Einstellungen'), grid, lblPrompt, c.fPrompt, row);
   const top = el('div', 'row'); top.append(bStart, bStop, c.bMute, msg);
-  c.root.append(c.title, c.last, c.timers, top, c.said, c.log, det);
+  c.root.append(c.title, c.last, c.timers, top, c.sp, c.spRow, c.said, c.log, det);
   c.fName.value = r.name; c.fDev.value = r.device_name; c.fVol.value = r.volume; c.fPrompt.value = r.prompt;
   return c;
 }
@@ -133,6 +153,9 @@ function update(c, r) {
   c.timers.textContent = r.timers.length ? 'Timer: ' + r.timers.map((x) => `${x.label} (${new Date(x.due * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})`).join(', ') : '';
   c.said.replaceChildren(...r.texts.map((x) => { const d = el('div', 'said'); d.append(el('b', '', x.who + ': '), document.createTextNode(x.text)); return d; }));
   c.log.textContent = r.logs.join('\n');
+  const sp = r.spotify || {};
+  c.sp.textContent = sp.running ? `Spotify: „${sp.name}“ ${sp.playing ? 'spielt' : 'bereit'}${sp.track ? ' – ' + sp.track : ''}` : (sp.error ? 'Spotify: ' + sp.error : '');
+  c.spRow.style.display = sp.running ? '' : 'none';
 }
 
 async function refresh() {
@@ -146,6 +169,11 @@ async function refresh() {
     }
     for (const [id, c] of cards) if (!s.rooms.some((r) => r.id === id)) { c.root.remove(); cards.delete(id); }
     $('norooms').style.display = cards.size ? 'none' : '';
+    const user = s.spotify && s.spotify.user;
+    $('sp-state').textContent = user ? 'angemeldet: ' + user : 'nicht angemeldet';
+    $('sp-state').className = 'pill ' + (user ? 'on' : '');
+    $('sp-out').style.display = user ? 'none' : '';
+    $('sp-in').style.display = user ? '' : 'none';
     if (!settingsLoaded) {
       settingsLoaded = true; const x = s.settings;
       $('s-url').value = x.ida_url; $('s-aid').value = x.access_client_id; $('s-prompt').value = x.prompt;
@@ -167,6 +195,26 @@ $('s-save').onclick = async () => {
     $('s-key').value = ''; $('s-asec').value = ''; settingsLoaded = false; $('s-msg').textContent = 'Gespeichert';
     setTimeout(() => ($('s-msg').textContent = ''), 3000);
   } catch (e) { $('s-msg').textContent = e.message; }
+};
+const spMsg = (t) => { $('sp-msg').textContent = t; };
+$('sp-login').onclick = async () => {
+  try {
+    const { url } = await api('POST', '/api/spotify/login');
+    window.open(url, '_blank', 'noopener');
+    $('sp-step2').style.display = ''; spMsg('');
+  } catch (e) { spMsg(e.message); }
+};
+$('sp-send').onclick = async () => {
+  spMsg('Melde an …');
+  try {
+    const j = await api('POST', '/api/spotify/code', { url: $('sp-code').value });
+    $('sp-code').value = ''; $('sp-step2').style.display = 'none';
+    spMsg('Angemeldet als ' + j.user + '. Die Räume erscheinen gleich in der Spotify-App.'); refresh();
+  } catch (e) { spMsg(e.message); }
+};
+$('sp-logout').onclick = async () => {
+  if (!confirm('Spotify auf diesem Server abmelden?')) return;
+  try { await api('POST', '/api/spotify/logout'); spMsg('Abgemeldet'); refresh(); } catch (e) { spMsg(e.message); }
 };
 refresh(); setInterval(refresh, 2000);
 </script>

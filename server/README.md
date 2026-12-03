@@ -14,4 +14,6 @@ docker compose up -d        # Website: http://<server>:8080
 
 Protokoll und Plan: [`../docs/ESP32-BOARD.md`](../docs/ESP32-BOARD.md). Tests: `cargo test` (simuliertes Board gegen gespieltes IDA).
 Firmware für die Boards: [`../firmware/`](../firmware/README.md).
-Noch nicht enthalten: Spotify/Musik.
+Spotify: Auf der Website einmal „Bei Spotify anmelden“ (Premium nötig). Danach erscheint jeder Raum in der Spotify-App
+als eigener Lautsprecher mit seinem Namen, und IDA kann dort Musik starten, anhalten und lauter/leiser machen.
+Die Musik geht in 16 kHz mono zum Board (Sprachqualität) und wird während eines Gesprächs leiser.
