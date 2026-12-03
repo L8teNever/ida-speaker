@@ -29,6 +29,7 @@ static link_pcm_cb_t s_on_pcm;
 static link_state_cb_t s_on_state;
 static volatile bool s_connected;
 static char s_error[128];
+static volatile link_problem_t s_problem = LINK_CONNECTING;
 static char s_hello[384];
 static char s_text[TEXT_MAX];
 static size_t s_text_len;
@@ -45,6 +46,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
         esp_websocket_client_send_text(s_ws, s_hello, strlen(s_hello), pdMS_TO_TICKS(1000));
         s_connected = true;
         s_error[0] = 0;
+        s_problem = LINK_OK;
         if (s_on_state) {
             s_on_state(true);
         }
@@ -59,6 +61,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
         s_text_len = 0;
         if (id == WEBSOCKET_EVENT_ERROR && ev) {
             const esp_websocket_error_codes_t *e = &ev->error_handle;
+            int http = e->esp_ws_handshake_status_code;
+            s_problem = http >= 400 && http < 500 ? LINK_REJECTED : LINK_UNREACHABLE;
             snprintf(s_error, sizeof(s_error), "Typ %d, HTTP %d, TLS %s/-0x%x, Zertifikat 0x%x, errno %d", (int)e->error_type,
                      e->esp_ws_handshake_status_code, esp_err_to_name(e->esp_tls_last_esp_err),
                      (unsigned)abs(e->esp_tls_stack_err), (unsigned)e->esp_tls_cert_verify_flags,
@@ -146,6 +150,7 @@ static bool client_start(void)
     if (esp_websocket_client_start(ws) == ESP_OK) {
         return true;
     }
+    s_problem = LINK_NO_MEMORY;
     snprintf(s_error, sizeof(s_error), "Verbindungs-Task startet nicht (internes RAM voll, %u/%u frei)",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -237,6 +242,11 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
 bool link_connected(void)
 {
     return s_ws && s_connected && esp_websocket_client_is_connected(s_ws);
+}
+
+link_problem_t link_problem(void)
+{
+    return link_connected() ? LINK_OK : s_problem;
 }
 
 const char *link_error(void)

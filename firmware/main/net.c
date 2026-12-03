@@ -23,6 +23,7 @@ static const char *TAG = "net";
 
 static EventGroupHandle_t s_events;
 static bool s_wifi_started;
+static volatile uint8_t s_reason; // Grund der letzten WLAN-Trennung (0 = verbunden / noch keiner)
 
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -30,13 +31,38 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(s_events, BIT_CONNECTED);
+        const wifi_event_sta_disconnected_t *d = data;
+        s_reason = d ? d->reason : 0;
+        ESP_LOGW(TAG, "WLAN getrennt, Grund %d", s_reason);
         // Immer weiter versuchen: Router-Neustart o. Ä. soll das Board nicht ins Setup werfen
         vTaskDelay(pdMS_TO_TICKS(1000));
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = data;
         ESP_LOGI(TAG, "WLAN verbunden, IP " IPSTR, IP2STR(&ev->ip_info.ip));
+        s_reason = 0;
         xEventGroupSetBits(s_events, BIT_CONNECTED);
+    }
+}
+
+net_problem_t net_problem(void)
+{
+    if (net_connected()) {
+        return NET_OK;
+    }
+    switch (s_reason) {
+    case WIFI_REASON_NO_AP_FOUND:
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+        return NET_NO_AP;
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_MIC_FAILURE:
+        return NET_AUTH;
+    default:
+        return NET_CONNECTING;
     }
 }
 

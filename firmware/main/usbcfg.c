@@ -71,6 +71,10 @@ static void cmd_get(void)
         }
     }
     cJSON_AddBoolToObject(o, "server_ok", link_connected());
+    static const char *const NET[] = {"ok", "verbindet", "nicht gefunden", "Passwort falsch"};
+    static const char *const LINK[] = {"ok", "verbindet", "nicht erreichbar", "lässt nicht rein", "Speicher voll"};
+    cJSON_AddStringToObject(o, "wifi_state", NET[net_problem()]);
+    cJSON_AddStringToObject(o, "server_state", LINK[link_problem()]);
     cJSON_AddStringToObject(o, "server_error", link_error());
     cJSON_AddNumberToObject(o, "ram", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     cJSON_AddNumberToObject(o, "ram_block", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));

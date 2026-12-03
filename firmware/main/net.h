@@ -7,6 +7,14 @@
 // Verbindet mit dem WLAN und wartet höchstens timeout_ms. Danach verbindet es im Hintergrund weiter.
 bool net_connect(const settings_t *s, int timeout_ms);
 bool net_connected(void);
+
+typedef enum {
+    NET_OK,
+    NET_CONNECTING, // verbindet gerade oder Verbindung verloren
+    NET_NO_AP,      // WLAN nicht gefunden (Name falsch, zu weit weg, Router aus)
+    NET_AUTH,       // WLAN-Passwort falsch
+} net_problem_t;
+net_problem_t net_problem(void);
 // Empfangsstärke in dBm (0 = nicht verbunden)
 int net_rssi(void);
 

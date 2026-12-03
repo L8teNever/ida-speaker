@@ -239,6 +239,39 @@ static void buttons_poll(void)
 // ---------------------------------------------------------------------------------------------
 // LED-Ring
 
+// Fehler am Ring (Tabelle im README):
+//   rot langsam = WLAN nicht gefunden · rot schnell = WLAN-Passwort falsch · orange langsam = WLAN verbindet/verloren
+//   gelb langsam = Server verbindet · gelb schnell = Server/Internet nicht erreichbar · gelb doppelt = Server lässt nicht rein
+//   weiß langsam = Board-Speicher voll
+static void show_problem(int64_t t)
+{
+    bool slow = (t / 700) % 2 == 0;       // 0,7 s an, 0,7 s aus
+    bool fast = (t / 150) % 2 == 0;       // 0,15 s an/aus
+    int p = (int)(t % 1600);              // doppelt: zweimal kurz, dann Pause
+    bool twice = p < 150 || (p >= 300 && p < 450);
+    uint8_t r = 0, g = 0, b = 0;
+    bool on = slow;
+    if (!net_connected()) {
+        switch (net_problem()) {
+        case NET_NO_AP: r = LED_LEVEL; break;
+        case NET_AUTH: r = LED_LEVEL; on = fast; break;
+        default: r = LED_LEVEL; g = LED_LEVEL / 3; break;
+        }
+    } else {
+        switch (link_problem()) {
+        case LINK_UNREACHABLE: r = LED_LEVEL; g = LED_LEVEL; on = fast; break;
+        case LINK_REJECTED: r = LED_LEVEL; g = LED_LEVEL; on = twice; break;
+        case LINK_NO_MEMORY: r = g = b = LED_LEVEL; break;
+        default: r = LED_LEVEL; g = LED_LEVEL; break;
+        }
+    }
+    if (on) {
+        board_led_fill(r, g, b);
+    } else {
+        board_led_fill(0, 0, 0);
+    }
+}
+
 static void leds_update(void)
 {
     int64_t t = now_ms();
@@ -252,8 +285,7 @@ static void leds_update(void)
         return;
     }
     if (!net_connected() || !link_connected()) {
-        uint8_t v = (t / 700) % 2 ? LED_LEVEL : 0; // orange blinken: WLAN oder Server fehlt
-        board_led_fill(v, v / 3, 0);
+        show_problem(t);
         return;
     }
     if (s_muted) {

@@ -56,7 +56,19 @@ eines Gesprächs stellst du auf der Server-Website ein.
 Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
 
 LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · grün pulsierend = IDA spricht ·
-rot = stumm · orange blinkend = WLAN oder Server fehlt · lila = Setup · weiße Balken = Lautstärke.
+rot = stumm · lila = Setup · weiße Balken = Lautstärke.
+
+Fehler (blinkend):
+
+| Ring | Bedeutung |
+|---|---|
+| rot, langsam | WLAN nicht gefunden (Name falsch, zu weit weg, Router aus) |
+| rot, schnell | WLAN-Passwort falsch |
+| orange, langsam | WLAN verbindet gerade oder ist weg |
+| gelb, langsam | verbindet sich gerade mit dem Server |
+| gelb, schnell | Server oder Internet nicht erreichbar |
+| gelb, zweimal kurz | Server lässt das Board nicht rein (Adresse oder Schlüssel falsch) |
+| weiß, langsam | Board-Speicher voll, Verbindung startet nicht |
 
 ## Wake-Word
 
