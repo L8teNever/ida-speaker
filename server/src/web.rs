@@ -83,6 +83,7 @@ async fn state(State(hub): Hubs) -> Json<Value> {
             "silence_end_s": s.silence_end_s,
             "max_minutes": s.max_minutes,
             "speech_rms": s.speech_rms,
+            "wake_level": s.wake_level,
             "tones": s.tones,
         },
         "rooms": hub.rooms().iter().map(|r| room_json(r)).collect::<Vec<_>>(),
@@ -103,6 +104,7 @@ struct SettingsIn {
     max_minutes: Option<u32>,
     speech_rms: Option<u32>,
     tones: Option<bool>,
+    wake_level: Option<u32>,
 }
 
 async fn put_settings(State(hub): Hubs, Json(i): Json<SettingsIn>) -> Response {
@@ -127,6 +129,7 @@ async fn put_settings(State(hub): Hubs, Json(i): Json<SettingsIn>) -> Response {
     s.max_minutes = i.max_minutes.unwrap_or(s.max_minutes);
     s.speech_rms = i.speech_rms.unwrap_or(s.speech_rms);
     s.tones = i.tones.unwrap_or(s.tones);
+    s.wake_level = i.wake_level.unwrap_or(s.wake_level);
     match hub.save_settings(s) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(

@@ -22,6 +22,7 @@ bool wake_detect(const afe_fetch_result_t *res)
     return false;
 }
 
+void wake_set_level(int level) {}
 void wake_pause(void) {}
 void wake_resume(void) {}
 

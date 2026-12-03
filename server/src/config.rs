@@ -30,6 +30,9 @@ pub struct Settings {
     pub speech_rms: u32,
     /// Signaltöne (Zuhören, Ende, Fehler).
     pub tones: bool,
+    /// Empfindlichkeit des Wake-Words am Board: 0 = Standard des Modells, 1–10 = immer empfindlicher (hört auch von weiter weg,
+    /// löst aber leichter aus Versehen aus).
+    pub wake_level: u32,
 }
 
 impl Default for Settings {
@@ -42,6 +45,7 @@ impl Default for Settings {
             max_minutes: 15,
             speech_rms: 600,
             tones: true,
+            wake_level: 0,
         }
     }
 }
@@ -78,6 +82,7 @@ impl Settings {
         self.silence_end_s = self.silence_end_s.clamp(3, 120);
         self.max_minutes = self.max_minutes.clamp(1, 120);
         self.speech_rms = self.speech_rms.clamp(50, 20000);
+        self.wake_level = self.wake_level.min(10);
     }
 }
 

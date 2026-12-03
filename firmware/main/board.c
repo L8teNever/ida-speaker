@@ -34,7 +34,7 @@ static const char *TAG = "board";
 #define EXIO_BTN_MAIN IO_EXPANDER_PIN_NUM_10
 #define EXIO_BTN_DOWN IO_EXPANDER_PIN_NUM_11
 
-#define MIC_GAIN_DB 30.0f
+#define MIC_GAIN_DB 36.0f // 30 dB war auf Abstand zu leise (Spitzen bei Zimmerlautstärke ~3000 von 32767)
 #define PLAY_FRAME_MAX 640 // Samples pro board_play-Aufruf (40 ms)
 
 static i2c_master_bus_handle_t s_i2c;

@@ -19,6 +19,7 @@
 #include "player.h"
 #include "settings.h"
 #include "usbcfg.h"
+#include "wake.h"
 
 static const char *TAG = "ida";
 
@@ -114,6 +115,10 @@ static void on_text(const char *json, size_t len)
             set_volume(v->valueint);
         }
         s_muted = cJSON_IsTrue(cJSON_GetObjectItem(m, "muted"));
+        cJSON *wl = cJSON_GetObjectItem(m, "wake_level");
+        if (cJSON_IsNumber(wl)) {
+            wake_set_level(wl->valueint);
+        }
         const char *room = cJSON_GetStringValue(cJSON_GetObjectItem(m, "room"));
         ESP_LOGI(TAG, "Raum: %s", room ? room : "?");
     } else if (strcmp(type, "state") == 0) {
@@ -140,6 +145,11 @@ static void on_text(const char *json, size_t len)
         s_speech = cJSON_IsTrue(cJSON_GetObjectItem(m, "on"));
     } else if (strcmp(type, "stop") == 0) {
         player_flush();
+    } else if (strcmp(type, "wake") == 0) {
+        cJSON *wl = cJSON_GetObjectItem(m, "level");
+        if (cJSON_IsNumber(wl)) {
+            wake_set_level(wl->valueint);
+        }
     } else if (strcmp(type, "volume") == 0) {
         cJSON *v = cJSON_GetObjectItem(m, "value");
         if (cJSON_IsNumber(v)) {

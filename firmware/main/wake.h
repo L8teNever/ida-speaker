@@ -23,5 +23,8 @@ void wake_attach(const esp_afe_sr_iface_t *afe, esp_afe_sr_data_t *data);
 bool wake_detect(const afe_fetch_result_t *res);
 
 // Erkennung pausieren (während das Board streamt) und wieder einschalten
+// Empfindlichkeit: 0 = Standard des Modells, 1–10 = immer empfindlicher (Schwelle 0,81 … 0,45)
+void wake_set_level(int level);
+
 void wake_pause(void);
 void wake_resume(void);

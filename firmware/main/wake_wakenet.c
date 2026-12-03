@@ -60,6 +60,21 @@ bool wake_detect(const afe_fetch_result_t *res)
     return res->wakeup_state == WAKENET_DETECTED;
 }
 
+void wake_set_level(int level)
+{
+    if (!s_afe || !s_data) {
+        return;
+    }
+    if (level <= 0) {
+        s_afe->reset_wakenet_threshold(s_data, 1);
+        ESP_LOGI(TAG, "Empfindlichkeit: Standard");
+    } else {
+        float t = 0.85f - 0.04f * (level > 10 ? 10 : level);
+        s_afe->set_wakenet_threshold(s_data, 1, t);
+        ESP_LOGI(TAG, "Empfindlichkeit %d (Schwelle %.2f)", level, t);
+    }
+}
+
 void wake_pause(void)
 {
     if (!s_paused && s_afe) {

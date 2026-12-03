@@ -17,6 +17,7 @@
 //!   Das Board zeigt das am Ring, damit man sieht, was der Server als Sprechen erkennt.
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
 //! - `{"type":"volume","value":70}`
+//! - `{"type":"wake","level":0..10}` (Wake-Word-Empfindlichkeit, 0 = Standard; auch in `welcome` als `wake_level`)
 //!
 //! Zum Board (Binär): Wiedergabe-PCM (Stimme, Töne und Spotify gemischt), 16 kHz, mono, 16 Bit, little endian,
 //! schon im Echtzeit-Takt (640-Byte-Blöcke zu 20 ms).
@@ -72,6 +73,7 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
         "room": room.name(),
         "volume": room.cfg().volume,
         "muted": room.muted.load(Ordering::Relaxed),
+        "wake_level": hub.settings.lock().unwrap().wake_level,
     });
     if socket
         .send(Message::text(welcome.to_string()))

@@ -57,11 +57,12 @@ Das Board streamt, solange der Zustand `connecting`, `listening` oder `talking` 
 von der Website gestartet wurde, nicht nur nach eigenem `wake`).
 
 Zum Board (Text/JSON):
-- `welcome` { room, volume, muted }
+- `welcome` { room, volume, muted, wake_level }
 - `state` { idle | muted | connecting | listening | talking }: für die LEDs, nur bei Änderung.
 - `speech` { on }: ab dem Wake-Word spricht gerade jemand (hält das Gespräch offen). Als Sprechen zählt das Dreifache des Grundrauschens (aus `stats`), höchstens `speech_rms`. Das Board leuchtet dabei blau, sonst ist der Ring aus.
 - `stop`: Wiedergabepuffer sofort leeren.
 - `volume` { value }: 0–100.
+- `wake` { level }: Empfindlichkeit des Wake-Words, 0 = Standard des Modells, 1–10 = empfindlicher (WakeNet-Schwelle 0,81 … 0,45). Wirkt sofort.
 
 Zum Board (Binär): Wiedergabe-PCM (Stimme, Signaltöne, Klingeln), 16 kHz, mono, 16 Bit, little endian,
 im Echtzeit-Takt in 20-ms-Blöcken (640 Bytes). Das Board spielt mit etwa 150–250 ms Puffer.
