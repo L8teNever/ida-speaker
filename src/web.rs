@@ -598,7 +598,10 @@ async fn wifi_connect(State(app): S, headers: HeaderMap, Json(w): Json<WifiConne
                     }
                 }
                 Err(e) => {
-                    app2.log(format!("WLAN „{}“: {e:#} – Einrichtungs-WLAN geht wieder auf", w.ssid));
+                    app2.log(format!(
+                        "WLAN „{}“: {e:#} – Einrichtungs-WLAN geht wieder auf",
+                        w.ssid
+                    ));
                     // Fehlgeschlagen: sofort wieder das Einrichtungs-WLAN, damit die Seite erreichbar bleibt
                     let cfg = app2.cfg().wifi;
                     if let Err(e) =
