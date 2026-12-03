@@ -319,5 +319,22 @@ async fn timer_klingelt_ueber_das_board() {
     assert!(got.is_ok(), "Klingelton kam nicht");
     assert!(room.ringing.load(std::sync::atomic::Ordering::Relaxed));
     assert!(room.timer_list().is_empty());
-    assert!(crate::timers::stop_ring(&room));
+    // Wake-Word (bzw. Taste) beendet das Klingeln, stumm geschaltet die Taste mit „unmute“
+    for (muted, msg) in [
+        (false, r#"{"type":"wake"}"#),
+        (true, r#"{"type":"button","action":"unmute"}"#),
+    ] {
+        let ringing = || room.ringing.load(std::sync::atomic::Ordering::SeqCst);
+        crate::board::set_muted(&room, muted);
+        room.ringing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        ws.send(Message::text(msg)).await.unwrap();
+        for _ in 0..40 {
+            if !ringing() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!ringing(), "klingelt nach {msg} weiter");
+    }
 }

@@ -6,10 +6,8 @@ FROM rust:1-trixie AS build
 WORKDIR /src
 # Erst nur die Abhängigkeiten bauen – bleibt im Cache, solange Cargo.lock gleich ist
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir src web && echo 'fn main() {}' > src/main.rs && echo '<!doctype html>' > web/index.html \
-    && cargo build --release --locked && rm -rf src web
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src
 COPY src src
-COPY web web
 RUN touch src/main.rs && cargo build --release --locked && cp target/release/ida-server /usr/local/bin/
 
 FROM debian:trixie-slim

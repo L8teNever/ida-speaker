@@ -169,7 +169,11 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
         }
         "button" => match m.action.as_str() {
             "mute" => set_muted(room, true),
-            "unmute" => set_muted(room, false),
+            // Stumm schickt die Taste „unmute“ statt „wake“: ein klingelnder Wecker geht damit auch aus
+            "unmute" => {
+                crate::timers::stop_ring(room);
+                set_muted(room, false);
+            }
             "stop" => {
                 let _ = room.cmd.send(Cmd::Stop);
             }
