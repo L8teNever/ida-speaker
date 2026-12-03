@@ -25,6 +25,12 @@
         overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 8px 0 0; }
   small { color: #999; }
   details summary { cursor: pointer; color: #aaa; }
+  .field { margin: 10px 0; }
+  .field span { display: block; color: #bbb; font-size: 14px; margin-bottom: 4px; }
+  .field input { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px; border-radius: 8px;
+                 border: 1px solid #444; background: #111; color: #eee; }
+  .row { display: flex; gap: 8px; } .row input { flex: 1; } .row button { width: auto; padding: 0 14px; margin: 0; }
+  .info { font-size: 14px; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -56,13 +62,38 @@
     <div id="result" class="status"></div>
   </div>
 
+  <div class="card">
+    <h2 style="font-size:1.1em;margin:0 0 6px">Einstellungen per USB</h2>
+    <small>WLAN, Server und Raum direkt übers Kabel einstellen – ohne den Hotspot. Geht nach dem Installieren
+    oder jederzeit mit angestecktem Board.</small>
+    <button id="cfgConnect" class="alt" disabled>Einstellungen vom Board lesen</button>
+    <div id="cfgStatus" class="info"></div>
+    <form id="cfgForm" hidden>
+      <label class="field" style="display:block"><span>WLAN-Name</span>
+        <div class="row"><input id="ssid" list="nets" autocomplete="off" required>
+          <button type="button" id="scan" class="alt">Suchen</button></div>
+        <datalist id="nets"></datalist>
+      </label>
+      <label class="field" style="display:block"><span>WLAN-Passwort</span>
+        <input id="pass" type="password" autocomplete="off"></label>
+      <label class="field" style="display:block"><span>Server</span>
+        <input id="server" placeholder="192.168.178.10 oder wss://…/board" required></label>
+      <label class="field" style="display:block"><span>Schlüssel</span>
+        <input id="token" type="password" autocomplete="off" placeholder="nur nötig übers Internet; leer = unverändert"></label>
+      <label class="field" style="display:block"><span>Raum (nur für neue Boards)</span>
+        <input id="room" placeholder="z. B. Küche"></label>
+      <button id="cfgSave" type="submit">Speichern und neu starten</button>
+    </form>
+    <div id="cfgResult" class="status"></div>
+  </div>
+
   <details class="card">
     <summary>Protokoll</summary>
     <pre id="log"></pre>
   </details>
 
-  <p><small>Nach der Installation startet das Board neu. Beim ersten Mal leuchtet es lila und öffnet das WLAN
-  „IDA-Board-XXXX“: damit verbinden und WLAN, Server und Raum eintragen.</small></p>
+  <p><small>Nach der Installation startet das Board neu. Einrichten geht oben per USB. Alternativ öffnet es beim
+  ersten Mal (lila) das WLAN „IDA-Board-XXXX“: damit verbinden und dort WLAN, Server und Raum eintragen.</small></p>
 </main>
 <script type="module" src="app.js"></script>
 </body>

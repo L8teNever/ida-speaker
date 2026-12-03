@@ -40,3 +40,9 @@ Drei Wege, vom saubersten zum einfachsten:
 - Lokal bauen: `idf.py build` in `firmware/`, dann `./pack-firmware.sh ../firmware/build site/fw` und `docker build .`
 
 **Noch nicht getestet:** mit einem echten Board und Android-Handy (Board ist noch nicht da).
+
+## Einstellungen per USB
+
+Unter „Einstellungen per USB“ liest die Seite die Einstellungen übers Kabel vom Board und schreibt sie zurück: WLAN (mit Suche), Passwort, Server, Schlüssel und Raum. Den Hotspot braucht man dann nicht. Die Firmware-Seite dazu steht in `firmware/main/usbcfg.c`.
+
+Vorgaben für Server und Schlüssel kommen aus den Umgebungsvariablen `BOARD_SERVER` und `BOARD_TOKEN` des Containers. `board-config.sh` schreibt sie beim Start nach `/board-config.json`, ins öffentliche Image kommen sie nie. Der Schlüssel ist damit für jeden lesbar, der die Seite öffnen kann. Setz ihn deshalb nur, wenn die Seite geschützt ist, also im Heimnetz oder hinter Cloudflare Access. Ohne die Variablen bleiben die Felder leer.

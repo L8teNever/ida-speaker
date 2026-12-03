@@ -18,6 +18,7 @@
 #include "nvs_flash.h"
 #include "player.h"
 #include "settings.h"
+#include "usbcfg.h"
 
 static const char *TAG = "ida";
 
@@ -292,6 +293,7 @@ static void init_nvs(void)
 void app_main(void)
 {
     init_nvs();
+    usbcfg_start(); // vor dem Setup: Einstellungen per USB-Kabel gehen auch beim ersten Start
     if (board_init() != ESP_OK) {
         ESP_LOGE(TAG, "Hardware-Start fehlgeschlagen");
     }

@@ -8,6 +8,11 @@ services:
     ports:
       - "8090:80"
       - "8443:443"
+    environment:
+      # Vorgaben für „Einstellungen per USB“ (optional). Der Schlüssel landet auf der Seite:
+      # nur setzen, wenn die Seite geschützt ist (Heimnetz oder Cloudflare Access).
+      - BOARD_SERVER=${BOARD_SERVER:-}
+      - BOARD_TOKEN=${BOARD_TOKEN:-}
     volumes:
       - flasher-certs:/etc/nginx/certs
 

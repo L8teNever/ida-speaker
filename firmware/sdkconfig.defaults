@@ -23,6 +23,9 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 # Wake-Word (esp-sr). Standard: siehe README, austauschbar über menuconfig
 CONFIG_MODEL_IN_FLASH=y
 
+# Konsole über USB-C (USB-Serial-JTAG am ESP32-S3): Logs und Einstellungen per Kabel (usbcfg.c)
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
 # FreeRTOS / System
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

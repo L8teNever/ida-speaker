@@ -167,9 +167,260 @@ async function flash() {
   }
 }
 
+// ---------- Einstellungen per USB ----------
+// Die Firmware hört auf dem USB-Kabel auf JSON-Zeilen ({"cmd":"get"|"scan"|"set"}) und antwortet mit
+// "IDA:{json}" (firmware/main/usbcfg.c). Alles andere auf der Leitung sind Logs.
+
+const STORE = "ida-board-cfg"; // merkt sich WLAN-Name, Server, Raum fürs nächste Board (nie Passwort/Schlüssel)
+let defaults = { server: "", token: "" }; // Vorgaben vom Server (board-config.json)
+let cfgPort = null;
+let cfgReader = null;
+let cfgWaiters = [];
+let cfgBoard = null;
+
+async function loadDefaults() {
+  try {
+    const r = await fetch("board-config.json", { cache: "no-store" });
+    if (r.ok) defaults = Object.assign(defaults, await r.json());
+  } catch (e) {
+    // keine Vorgaben: Felder bleiben leer
+  }
+}
+
+function remembered() {
+  try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { return {}; }
+}
+
+function onBoardMessage(msg) {
+  const waiting = cfgWaiters;
+  cfgWaiters = [];
+  for (const w of waiting) {
+    if (w.types.includes(msg.type)) w.resolve(msg);
+    else cfgWaiters.push(w);
+  }
+}
+
+function waitFor(types, ms) {
+  return new Promise((resolve, reject) => {
+    const w = { types, resolve };
+    cfgWaiters.push(w);
+    setTimeout(() => {
+      cfgWaiters = cfgWaiters.filter((x) => x !== w);
+      reject(new Error("Board antwortet nicht"));
+    }, ms);
+  });
+}
+
+async function readLoop(port) {
+  const decoder = new TextDecoder();
+  let buf = "";
+  try {
+    cfgReader = port.readable.getReader();
+    for (;;) {
+      const { value, done } = await cfgReader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.search(/[\r\n]/)) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        const at = line.indexOf("IDA:{");
+        if (at >= 0) {
+          try { onBoardMessage(JSON.parse(line.slice(at + 4))); } catch (e) { log("? " + line); }
+        } else if (line.trim()) {
+          log(line.replace(/\x1b\[[0-9;]*m/g, ""));
+        }
+      }
+      if (buf.length > 4096) buf = "";
+    }
+  } catch (e) {
+    // Board neu gestartet oder abgesteckt
+  } finally {
+    try { cfgReader.releaseLock(); } catch (e) {}
+    cfgReader = null;
+  }
+}
+
+async function send(obj) {
+  const writer = cfgPort.writable.getWriter();
+  try {
+    await writer.write(new TextEncoder().encode("\n" + JSON.stringify(obj) + "\n"));
+  } finally {
+    writer.releaseLock();
+  }
+}
+
+async function closeCfg() {
+  if (!cfgPort) return;
+  const port = cfgPort;
+  cfgPort = null;
+  if (cfgReader) await cfgReader.cancel().catch(() => {});
+  await port.close().catch(() => {});
+}
+
+async function askInfo() {
+  // Beim Öffnen startet das Board evtl. neu: bis zu dreimal fragen
+  for (let i = 0; i < 3; i++) {
+    const p = waitFor(["info"], 2500);
+    await send({ cmd: "get" });
+    try { return await p; } catch (e) { /* nochmal */ }
+  }
+  throw new Error("Board antwortet nicht");
+}
+
+function showStatus(info) {
+  const parts = [
+    `Board <b>${info.id}</b>, Firmware ${info.fw}`,
+    info.wifi ? `<span class="ok">WLAN verbunden</span>${info.ip ? " (" + info.ip + ")" : ""}`
+      : `<span class="${info.complete ? "warn" : "bad"}">WLAN nicht verbunden</span>`,
+    info.server_ok ? `<span class="ok">Server verbunden</span>`
+      : `<span class="${info.complete ? "warn" : "bad"}">Server nicht verbunden</span>`,
+  ];
+  if (!info.complete) parts.push("Noch nicht eingerichtet.");
+  $("cfgStatus").innerHTML = parts.join("<br>");
+}
+
+function fillForm(info) {
+  const mem = remembered();
+  const set = (id, v) => { $(id).value = v || ""; };
+  set("ssid", info.ssid || mem.ssid);
+  set("pass", "");
+  $("pass").placeholder = info.has_pass ? "gespeichert – leer lassen = unverändert" : "";
+  set("server", info.server || defaults.server || mem.server);
+  // Schlüssel aus der Server-Vorgabe immer mitschicken: so passt er auch, wenn er sich geändert hat
+  set("token", defaults.token);
+  $("token").placeholder = info.has_token ? "gespeichert – leer lassen = unverändert"
+    : "nur nötig übers Internet";
+  set("room", info.room || mem.room);
+  $("cfgForm").hidden = false;
+}
+
+async function openCfgPort() {
+  const filters = [{ usbVendorId: ESPRESSIF_VID }];
+  const known = (await serialApi.getPorts().catch(() => [])) || [];
+  const port = known.find((p) => (p.getInfo ? p.getInfo().usbVendorId : ESPRESSIF_VID) === ESPRESSIF_VID)
+    || await serialApi.requestPort({ filters });
+  await port.open({ baudRate: 115200 });
+  return port;
+}
+
+async function cfgConnect() {
+  const st = $("cfgStatus");
+  const res = $("cfgResult");
+  setStatus(res, "");
+  $("cfgConnect").disabled = true;
+  try {
+    // Läuft noch die Installations-Verbindung, hängt das Board im Flash-Modus: freigeben und neu starten
+    if (transport) {
+      try { await loader.after("hard_reset"); } catch (e) {}
+      await transport.disconnect().catch(() => {});
+      transport = null;
+      $("flash").disabled = true;
+      $("chip").firstElementChild.textContent = "";
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    await closeCfg();
+    st.textContent = "Verbinde …";
+    try {
+      cfgPort = await openCfgPort();
+    } catch (e) {
+      if (e && e.name === "NotFoundError") throw new Error("Kein Board gewählt");
+      // alter Port nach Neustart ungültig: neu auswählen lassen
+      cfgPort = await serialApi.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+      await cfgPort.open({ baudRate: 115200 });
+    }
+    readLoop(cfgPort);
+    st.textContent = "Frage das Board …";
+    cfgBoard = await askInfo();
+    showStatus(cfgBoard);
+    fillForm(cfgBoard);
+    if (!cfgBoard.wifi) scanNets();
+  } catch (e) {
+    log("Einstellungen: " + (e && e.message ? e.message : e));
+    st.textContent = "";
+    setStatus(res, (e && e.message === "Kein Board gewählt") ? "Kein Board gewählt."
+      : "Keine Antwort vom Board. Kurz RESET drücken (oder neu anstecken) und nochmal. " +
+        "Hat das Board noch eine alte Firmware, erst oben installieren.", "bad");
+    await closeCfg();
+  } finally {
+    $("cfgConnect").disabled = false;
+  }
+}
+
+async function scanNets() {
+  if (!cfgPort) return;
+  const btn = $("scan");
+  btn.disabled = true;
+  btn.textContent = "Suche …";
+  try {
+    const p = waitFor(["scan"], 15000);
+    await send({ cmd: "scan" });
+    const r = await p;
+    if (!r.ok) throw new Error(r.error || "Suche fehlgeschlagen");
+    const seen = new Set();
+    const list = $("nets");
+    list.innerHTML = "";
+    for (const n of r.nets.sort((a, b) => b.rssi - a.rssi)) {
+      if (seen.has(n.ssid)) continue;
+      seen.add(n.ssid);
+      const o = document.createElement("option");
+      o.value = n.ssid;
+      o.label = n.rssi > -60 ? "stark" : n.rssi > -75 ? "mittel" : "schwach";
+      list.appendChild(o);
+    }
+    btn.textContent = seen.size + " gefunden";
+  } catch (e) {
+    log("WLAN-Suche: " + e.message);
+    btn.textContent = "Suchen";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function cfgSave(ev) {
+  ev.preventDefault();
+  const res = $("cfgResult");
+  if (!cfgPort) {
+    setStatus(res, "Erst „Einstellungen vom Board lesen“.", "bad");
+    return;
+  }
+  const v = (id) => $(id).value.trim();
+  const msg = { cmd: "set", ssid: v("ssid"), pass: $("pass").value, server: v("server"),
+    token: v("token"), room: v("room") };
+  if (!msg.ssid || !msg.server) {
+    setStatus(res, "WLAN-Name und Server ausfüllen.", "bad");
+    return;
+  }
+  if (!cfgBoard.has_pass && !msg.pass && !confirm("Kein WLAN-Passwort eingetragen. Ist das WLAN offen?")) return;
+  if (!cfgBoard.has_pass && !msg.pass) msg.open = true;
+  $("cfgSave").disabled = true;
+  try {
+    setStatus(res, "Speichere …");
+    const p = waitFor(["set"], 5000);
+    await send(msg);
+    const r = await p;
+    if (!r.ok) throw new Error(r.error || "Speichern fehlgeschlagen");
+    localStorage.setItem(STORE, JSON.stringify({ ssid: msg.ssid, server: msg.server, room: msg.room }));
+    setStatus(res, "Gespeichert. Das Board startet neu und verbindet sich. In etwa 20 Sekunden mit " +
+      "„Einstellungen vom Board lesen“ den Status prüfen.", "ok");
+    $("cfgForm").hidden = true;
+    $("cfgStatus").textContent = "";
+    await closeCfg();
+  } catch (e) {
+    setStatus(res, "Nicht gespeichert: " + e.message, "bad");
+  } finally {
+    $("cfgSave").disabled = false;
+  }
+}
+
 if (checkBrowser()) {
   $("connect").disabled = false;
+  $("cfgConnect").disabled = false;
 }
+$("cfgConnect").addEventListener("click", cfgConnect);
+$("scan").addEventListener("click", scanNets);
+$("cfgForm").addEventListener("submit", cfgSave);
+loadDefaults();
 $("connect").addEventListener("click", connect);
 $("flash").addEventListener("click", flash);
 loadFirmwareInfo();
