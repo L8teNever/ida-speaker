@@ -13,6 +13,8 @@
 //! Zum Board (Text/JSON):
 //! - `{"type":"welcome","room":"Küche","volume":70,"muted":false}`
 //! - `{"type":"state","state":"idle"|"muted"|"connecting"|"listening"|"talking"}`
+//! - `{"type":"speech","on":true|false}` – im Gespräch: Pegel liegt über `speech_rms` (zählt als Sprechen).
+//!   Das Board zeigt das am Ring, damit man sieht, was der Server als Sprechen erkennt.
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
 //! - `{"type":"volume","value":70}`
 //!

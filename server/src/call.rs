@@ -311,12 +311,17 @@ async fn talk(
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut batch: Vec<u8> = Vec::with_capacity(1600);
     let mut board_gone = false;
+    // Sprach-Anzeige am Ring: an, sobald ein Block über der Schwelle liegt, aus nach 400 ms darunter
+    let mut speech_at: Option<Instant> = None;
 
     loop {
         tokio::select! {
             Some(pcm) = mic_rx.recv() => {
                 if rms_bytes(&pcm) >= s.speech_rms {
                     last_activity = Instant::now();
+                    if speech_at.replace(last_activity).is_none() {
+                        room.send_json(serde_json::json!({ "type": "speech", "on": true }));
+                    }
                 }
                 if ending.is_none() {
                     batch.extend_from_slice(&pcm);
@@ -399,6 +404,10 @@ async fn talk(
                 if room.playing() {
                     last_activity = Instant::now();
                 }
+                if speech_at.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) {
+                    speech_at = None;
+                    room.send_json(serde_json::json!({ "type": "speech", "on": false }));
+                }
                 if let Some(at) = ending {
                     // Erst ausspielen, was noch in der Warteschlange liegt, dann schließen
                     if !room.playing() || at.elapsed() > Duration::from_secs(20) {
@@ -417,6 +426,9 @@ async fn talk(
         }
     }
     room.set_mic(None);
+    if speech_at.is_some() {
+        room.send_json(serde_json::json!({ "type": "speech", "on": false }));
+    }
     let _ = tx.close().await;
     if board_gone {
         room.clear_queue_quiet();

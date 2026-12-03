@@ -35,6 +35,7 @@ static volatile bool s_muted;
 static volatile int64_t s_local_wake_until;
 static volatile int s_volume = 70;
 static volatile int64_t s_show_volume_until;
+static volatile bool s_speech; // Server erkennt gerade Sprechen (Pegel über seiner Schwelle)
 
 static int64_t now_ms(void)
 {
@@ -132,8 +133,11 @@ static void on_text(const char *json, size_t len)
             s_muted = n == ST_MUTED;
             if (n == ST_IDLE || n == ST_MUTED) {
                 s_local_wake_until = 0; // Gespräch vorbei: Mikrofon zu
+                s_speech = false;
             }
         }
+    } else if (strcmp(type, "speech") == 0) {
+        s_speech = cJSON_IsTrue(cJSON_GetObjectItem(m, "on"));
     } else if (strcmp(type, "stop") == 0) {
         player_flush();
     } else if (strcmp(type, "volume") == 0) {
@@ -151,6 +155,7 @@ static void on_link(bool connected)
     if (!connected) {
         s_state = ST_IDLE;
         s_local_wake_until = 0;
+        s_speech = false;
         player_flush();
     }
 }
@@ -255,6 +260,10 @@ static void leds_update(void)
     if (st == ST_IDLE && t < s_local_wake_until) {
         st = ST_CONNECTING;
     }
+    if (s_speech && (st == ST_LISTENING || st == ST_TALKING)) {
+        board_led_fill(LED_LEVEL, LED_LEVEL, LED_LEVEL); // weiß: der Server hört gerade Sprechen
+        return;
+    }
     switch (st) {
     case ST_CONNECTING: { // blauer Lauf
         int pos = (t / 90) % BOARD_LED_COUNT;
@@ -264,7 +273,7 @@ static void leds_update(void)
         board_led_show();
         break;
     }
-    case ST_LISTENING:
+    case ST_LISTENING: // hellblau: Mikrofon offen, aber gerade Ruhe
         board_led_fill(0, LED_LEVEL / 2, LED_LEVEL);
         break;
     case ST_TALKING: { // grün pulsierend
