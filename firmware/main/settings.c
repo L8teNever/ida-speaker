@@ -27,6 +27,7 @@ void settings_load(settings_t *s)
     get_str(h, "pass", s->password, sizeof(s->password), CONFIG_IDA_WIFI_PASSWORD);
     get_str(h, "server", s->server, sizeof(s->server), CONFIG_IDA_SERVER);
     get_str(h, "room", s->room, sizeof(s->room), CONFIG_IDA_ROOM);
+    get_str(h, "token", s->token, sizeof(s->token), "");
     if (h) {
         nvs_close(h);
     }
@@ -40,6 +41,7 @@ bool settings_save(const settings_t *s)
     }
     bool ok = nvs_set_str(h, "ssid", s->ssid) == ESP_OK && nvs_set_str(h, "pass", s->password) == ESP_OK &&
               nvs_set_str(h, "server", s->server) == ESP_OK && nvs_set_str(h, "room", s->room) == ESP_OK &&
+              nvs_set_str(h, "token", s->token) == ESP_OK &&
               nvs_set_u8(h, "wifi_ok", 0) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
     return ok;

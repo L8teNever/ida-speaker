@@ -6,7 +6,8 @@
 typedef struct {
     char ssid[33];
     char password[65];
-    char server[64]; // Host oder Host:Port, Port Standard 8080
+    char server[96]; // Host, Host:Port (Port Standard 8080) oder ganze Adresse ws://… / wss://…
+    char token[65];  // Schlüssel, falls der Server einen verlangt (Betrieb übers Internet)
     char room[32];   // Name für neue Räume (der Server merkt sich den Raum über die MAC)
 } settings_t;
 

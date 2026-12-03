@@ -1,7 +1,8 @@
 //! WebSocket `/board`: hier verbinden sich die Boards (ESP32). Kein Passwort, das Heimnetz ist vertrauenswürdig.
 //!
 //! Vom Board (Text/JSON):
-//! - `{"type":"hello","id":"aa:bb:cc:dd:ee:ff","name":"Küche","version":"0.1"}` – immer als Erstes
+//! - `{"type":"hello","id":"aa:bb:cc:dd:ee:ff","name":"Küche","version":"0.1","token":"…"}` – immer als Erstes.
+//!   `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft (für den Betrieb übers Internet).
 //! - `{"type":"wake"}` – Wake-Word erkannt, danach Mikrofon-Audio schicken
 //! - `{"type":"button","action":"mute"|"unmute"|"stop"|"volume_up"|"volume_down"}`
 //!
@@ -41,6 +42,8 @@ struct Hello {
     name: String,
     #[serde(default)]
     version: String,
+    #[serde(default)]
+    token: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,7 +125,23 @@ async fn hello(hub: &Arc<Hub>, socket: &mut WebSocket) -> Option<(Arc<Room>, Str
     if h.kind != "hello" {
         return None;
     }
+    if !token_ok(&hub.board_token.lock().unwrap(), &h.token) {
+        tracing::warn!(
+            "Board {} mit falschem oder fehlendem Schlüssel abgewiesen",
+            h.id
+        );
+        return None;
+    }
     Some((hub.room_for(&h.id, &h.name)?, h.version))
+}
+
+/// Schlüssel prüfen (Vergleich ohne frühen Abbruch). Ohne eingestellten Schlüssel ist alles erlaubt.
+fn token_ok(expected: &str, got: &str) -> bool {
+    if expected.is_empty() {
+        return true;
+    }
+    let (a, b) = (expected.as_bytes(), got.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {

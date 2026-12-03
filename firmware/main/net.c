@@ -137,7 +137,7 @@ static void scan_networks(void)
 
 static esp_err_t page_get(httpd_req_t *req)
 {
-    char ssid[100], server[130], room[70];
+    char ssid[100], server[200], room[70];
     html_escape(s_form.ssid, ssid, sizeof(ssid));
     html_escape(s_form.server, server, sizeof(server));
     html_escape(s_form.room, room, sizeof(room));
@@ -148,15 +148,16 @@ static esp_err_t page_get(httpd_req_t *req)
         "background:#111;color:#eee}input,button{width:100%;padding:10px;margin:4px 0 14px;box-sizing:border-box;"
         "border-radius:8px;border:1px solid #444;background:#222;color:#eee;font-size:16px}button{background:#4a7;"
         "border:0;font-weight:bold}small{color:#999}</style><h2>IDA Board einrichten</h2><form method=post action=/save>");
-    char buf[640];
+    char buf[900];
     snprintf(buf, sizeof(buf),
              "<label>WLAN</label><input name=ssid list=nets value=\"%s\" required><datalist id=nets>", ssid);
     httpd_resp_sendstr_chunk(req, buf);
     httpd_resp_sendstr_chunk(req, s_scan_options);
     snprintf(buf, sizeof(buf),
              "</datalist><label>WLAN-Passwort</label><input name=pass type=password placeholder='leer lassen = unverändert'>"
-             "<label>Server</label><input name=server value=\"%s\" placeholder='192.168.178.10:8080' required>"
+             "<label>Server</label><input name=server value=\"%s\" placeholder='192.168.178.10 oder wss://…' required>"
              "<label>Raum</label><input name=room value=\"%s\" placeholder='Küche'>"
+             "<label>Schlüssel</label><input name=token type=password placeholder='nur nötig übers Internet; leer = unverändert'>"
              "<small>Der Raumname gilt nur für ein neues Board. Später änderst du ihn auf der Server-Website.</small>",
              server, room);
     httpd_resp_sendstr_chunk(req, buf);
@@ -200,7 +201,7 @@ static void restart_later(void *arg)
 
 static esp_err_t page_save(httpd_req_t *req)
 {
-    char body[600];
+    char body[1200];
     int len = req->content_len < (int)sizeof(body) - 1 ? req->content_len : (int)sizeof(body) - 1;
     int got = 0;
     while (got < len) {
@@ -214,10 +215,15 @@ static esp_err_t page_save(httpd_req_t *req)
 
     settings_t s = s_form;
     char pass[65] = "";
+    char token[65] = "";
     form_field(body, "ssid", s.ssid, sizeof(s.ssid));
     form_field(body, "pass", pass, sizeof(pass));
     form_field(body, "server", s.server, sizeof(s.server));
     form_field(body, "room", s.room, sizeof(s.room));
+    form_field(body, "token", token, sizeof(token));
+    if (token[0]) {
+        snprintf(s.token, sizeof(s.token), "%s", token);
+    }
     if (pass[0]) {
         snprintf(s.password, sizeof(s.password), "%s", pass);
     }

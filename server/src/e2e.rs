@@ -98,15 +98,45 @@ type Board =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn board(addr: SocketAddr, id: &str, name: &str) -> Board {
+    board_with_token(addr, id, name, "").await
+}
+
+async fn board_with_token(addr: SocketAddr, id: &str, name: &str, token: &str) -> Board {
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/board"))
         .await
         .unwrap();
     ws.send(Message::text(
-        json!({ "type": "hello", "id": id, "name": name, "version": "test" }).to_string(),
+        json!({ "type": "hello", "id": id, "name": name, "version": "test", "token": token })
+            .to_string(),
     ))
     .await
     .unwrap();
     ws
+}
+
+#[tokio::test]
+async fn schluessel_fuer_boards() {
+    let (ida, _tickets) = fake_ida().await;
+    let (hub, addr) = server(ida).await;
+    *hub.board_token.lock().unwrap() = "richtig".into();
+    for token in ["", "falsch"] {
+        let mut ws = board_with_token(addr, "AA:BB:CC:09", "Flur", token).await;
+        let first = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+        assert!(
+            !matches!(first, Ok(Some(Ok(Message::Text(_))))),
+            "ohne richtigen Schlüssel kein welcome ({token:?})"
+        );
+    }
+    assert!(
+        hub.rooms().is_empty(),
+        "abgewiesene Boards bekommen keinen Raum"
+    );
+    let mut ws = board_with_token(addr, "AA:BB:CC:09", "Flur", "richtig").await;
+    let Some(Ok(Message::Text(w))) = ws.next().await else {
+        panic!("kein welcome mit richtigem Schlüssel")
+    };
+    assert!(w.contains("welcome"));
+    assert_eq!(hub.rooms().len(), 1);
 }
 
 #[tokio::test]

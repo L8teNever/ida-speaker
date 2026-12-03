@@ -89,6 +89,9 @@ pub struct Hub {
     pub settings: Mutex<Settings>,
     rooms: Mutex<BTreeMap<String, Arc<Room>>>,
     next_timer_id: AtomicU64,
+    /// Optionaler Schlüssel für Boards (`BOARD_TOKEN`). Leer = kein Schlüssel (Heimnetz).
+    /// Nötig, wenn der Server übers Internet erreichbar ist.
+    pub board_token: Mutex<String>,
 }
 
 pub fn now_s() -> u64 {
@@ -118,6 +121,12 @@ impl Hub {
             dir,
             rooms: Mutex::new(BTreeMap::new()),
             next_timer_id: AtomicU64::new(1),
+            board_token: Mutex::new(
+                std::env::var("BOARD_TOKEN")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+            ),
         });
         let cfgs: Vec<RoomCfg> = config::read_json(&hub.dir.join("rooms.json")).unwrap_or_default();
         let mut timers: BTreeMap<String, Vec<Timer>> =

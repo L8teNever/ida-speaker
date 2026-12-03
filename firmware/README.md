@@ -6,6 +6,11 @@ Gespräch, Timer und Einstellungen liegen auf dem Server.
 
 ## Aufspielen (ohne Werkzeuge)
 
+**Am einfachsten übers Handy:** Container `ida-board-flasher` starten (Ordner `../flasher`), Seite in Chrome auf Android öffnen,
+Board per USB-C anstecken, „Verbinden“, „Installieren“. Die Firmware ist schon auf der Seite. Details in `../flasher/README.md`.
+
+Oder per Hand:
+
 1. Image holen: `ida-board-full.bin` aus dem GitHub-Release (Tag `fw-v…`) oder aus dem Artefakt des
    Workflows „Firmware (ida-board)“.
 2. Board per USB-C an den PC, in Chrome oder Edge https://espressif.github.io/esptool-js/ öffnen,
@@ -21,7 +26,9 @@ Beim ersten Start (lila LEDs) macht das Board einen offenen Hotspot **IDA-Board-
 Handy verbinden, die Einstellungsseite öffnet sich (sonst http://192.168.4.1):
 
 - WLAN und Passwort
-- Server: IP des Servers, z. B. `192.168.178.10` (Port 8080 ist Standard) oder `192.168.178.10:8081`
+- Server: IP des Servers, z. B. `192.168.178.10` (Port 8080 ist Standard) oder `192.168.178.10:8081`.
+  Übers Internet die ganze Adresse, z. B. `wss://speaker.kulbarts.com/board` (verschlüsselt, Zertifikat wird geprüft).
+- Schlüssel: nur nötig, wenn der Server mit `BOARD_TOKEN` läuft (Betrieb übers Internet). Im Heimnetz leer lassen.
 - Raum: Name für dieses Board, z. B. `Küche`. Der Server legt den Raum beim ersten Verbinden an und erkennt das Board
   danach an seiner MAC. Umbenennen geht danach auf der Server-Website.
 

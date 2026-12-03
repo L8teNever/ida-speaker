@@ -1,0 +1,15 @@
+# Flash-Seite fürs IDA Board. Am Handy (Android, Chrome) öffnen, Board per USB-C anstecken, installieren.
+# http geht nur mit Chrome-Flag; https (8443) mit einmaliger Zertifikatswarnung oder über einen Cloudflare-Tunnel.
+services:
+  ida-board-flasher:
+    image: ghcr.io/l8tenever/ida-board-flasher:latest
+    container_name: ida-board-flasher
+    restart: unless-stopped
+    ports:
+      - "8090:80"
+      - "8443:443"
+    volumes:
+      - flasher-certs:/etc/nginx/certs
+
+volumes:
+  flasher-certs:

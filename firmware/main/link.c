@@ -4,6 +4,7 @@
 #include <string.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
+#include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
@@ -17,7 +18,7 @@ static link_text_cb_t s_on_text;
 static link_pcm_cb_t s_on_pcm;
 static link_state_cb_t s_on_state;
 static volatile bool s_connected;
-static char s_hello[256];
+static char s_hello[384];
 static char s_text[TEXT_MAX];
 static size_t s_text_len;
 
@@ -90,17 +91,31 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
     }
     cJSON_AddStringToObject(h, "version", esp_app_get_description()->version);
     cJSON_AddStringToObject(h, "wake", wake_name);
+    if (s->token[0]) {
+        cJSON_AddStringToObject(h, "token", s->token);
+    }
     cJSON_PrintPreallocated(h, s_hello, sizeof(s_hello), false);
     cJSON_Delete(h);
 
-    // "192.168.178.10" → ws://192.168.178.10:8080/board, "host:1234" → ws://host:1234/board
-    static char uri[128];
-    if (strncmp(s->server, "ws://", 5) == 0) {
-        snprintf(uri, sizeof(uri), "%s", s->server);
-    } else if (strchr(s->server, ':')) {
-        snprintf(uri, sizeof(uri), "ws://%s/board", s->server);
+    // "192.168.178.10" → ws://192.168.178.10:8080/board, "host:1234" → ws://host:1234/board,
+    // "wss://speaker.example.com/board" bleibt so, "https://speaker.example.com" → wss://speaker.example.com/board
+    static char uri[160];
+    const char *srv = s->server;
+    if (strncmp(srv, "ws://", 5) == 0 || strncmp(srv, "wss://", 6) == 0) {
+        snprintf(uri, sizeof(uri), "%s", srv);
+    } else if (strncmp(srv, "https://", 8) == 0 || strncmp(srv, "http://", 7) == 0) {
+        bool tls = srv[4] == 's';
+        const char *host = srv + (tls ? 8 : 7);
+        size_t n = strlen(host);
+        while (n > 0 && host[n - 1] == '/') {
+            n--;
+        }
+        bool has_path = memchr(host, '/', n) != NULL;
+        snprintf(uri, sizeof(uri), "%s://%.*s%s", tls ? "wss" : "ws", (int)n, host, has_path ? "" : "/board");
+    } else if (strchr(srv, ':')) {
+        snprintf(uri, sizeof(uri), "ws://%s/board", srv);
     } else {
-        snprintf(uri, sizeof(uri), "ws://%s:8080/board", s->server);
+        snprintf(uri, sizeof(uri), "ws://%s:8080/board", srv);
     }
     ESP_LOGI(TAG, "Server: %s", uri);
 
@@ -113,6 +128,7 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
         .network_timeout_ms = 5000,
         .ping_interval_sec = 10,
         .pingpong_timeout_sec = 25,
+        .crt_bundle_attach = esp_crt_bundle_attach, // für wss:// (z. B. über Cloudflare)
     };
     s_ws = esp_websocket_client_init(&cfg);
     esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, on_event, NULL);

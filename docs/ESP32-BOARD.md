@@ -42,7 +42,7 @@ ist noch zu prüfen.
 ### Protokoll `/board`
 
 Vom Board (Text/JSON):
-- `hello` { id, name?, version?, wake? }: immer die erste Nachricht. `id` ist die MAC o. Ä.; `name` wird zum Raumnamen, wenn der Raum neu ist; `wake` ist das Wake-Word des Boards (nur zur Info).
+- `hello` { id, name?, version?, wake?, token? }: immer die erste Nachricht. `id` ist die MAC o. Ä.; `name` wird zum Raumnamen, wenn der Raum neu ist; `wake` ist das Wake-Word des Boards (nur zur Info); `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft.
 - `wake`: Wake-Word erkannt.
 - `button` { action }: `mute`, `unmute`, `stop`, `volume_up`, `volume_down`.
 
