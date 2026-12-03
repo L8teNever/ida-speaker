@@ -8,6 +8,12 @@
 # Bricht es ab, einfach nochmal starten: fertige Schritte werden übersprungen.
 # Ergebnis: ~/lucy-wakeword/ergebnis/lucy.tflite (+ lucy.json, training.log)
 #
+# Nachtmodus:  bash ~/train-lucy.sh --nacht
+#   Größeres Training (englische + deutsche Stimmen, mehr Gegenbeispiele, mehr Schritte) in einer
+#   eigenen tmux-Sitzung "lucy-nacht". Wartet, bis ein laufendes normales Training fertig ist, und
+#   rechnet die Schrittzahl so aus, dass es bis NACHT_BIS (Standard 08:00) mit Puffer fertig ist.
+#   Ergebnis: ~/lucy-wakeword/ergebnis-nacht/. Das Ergebnis des normalen Laufs bleibt erhalten.
+#
 # Hinweis: Die Hintergrund-Daten (AudioSet, FMA, MIT-RIR) haben gemischte Lizenzen,
 # das Modell ist nur für private, nicht-kommerzielle Nutzung gedacht.
 set -euo pipefail
@@ -21,6 +27,23 @@ TRAIN_STEPS="${TRAIN_STEPS:-25000}"
 POS_TEXTS=("Lucy" "Luci" "loo_see")
 # Ähnlich klingende Wörter, bei denen es NICHT anspringen soll
 NEG_TEXTS=("Lucky" "Lucia" "Luzie" "juicy" "loose" "Lust" "Lucas" "lose it" "Bruce" "Lou" "Susi" "lucid" "loosely" "Lizzy" "Lisa")
+
+NACHT=""
+[ "${1:-}" = "--nacht" ] && NACHT=1
+[ -n "${LUCY_NACHT:-}" ] && NACHT=1
+NACHT_BIS="${NACHT_BIS:-08:00}"
+if [ -n "$NACHT" ]; then
+    SUF="_nacht"; SESSION="${NAME}-nacht"; ERG="ergebnis-nacht"; TRAIN_DIR="trained_models/nacht"
+else
+    SUF=""; SESSION="$NAME"; ERG="ergebnis"; TRAIN_DIR="trained_models/wakeword"
+fi
+# Nachtmodus: <anzahl>|<sprache>|<text>. Aussprache per espeak geprüft: "Luci" klingt englisch wie
+# "Lu-sai" und fehlt hier; Gegenbeispiele, die fast wie "Lucy" klingen (Luzie, lucid, loosely), auch.
+NACHT_POS=("12000|en|Lucy" "6000|en|loo_see" "12000|de|Lucy")
+NACHT_NEG=("800|en|Lucky" "800|en|Lucia" "800|en|juicy" "800|en|loose" "800|en|Lust" "800|en|Lucas"
+           "800|en|lose it" "800|en|Bruce" "800|en|Lou" "800|en|Susi" "800|en|Lizzy" "800|en|Lisa"
+           "600|de|Luft" "600|de|Lupe" "600|de|Lutz" "600|de|lustig" "600|de|Lust" "600|de|Susi"
+           "600|de|Lisa" "600|de|Lose")
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mFEHLER: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -58,12 +81,18 @@ if [ -z "${LUCY_INNER:-}" ]; then
         curl -LsSf https://astral.sh/uv/install.sh | sh
     fi
 
-    cp "$SELF" "$W/train.sh" 2>/dev/null || true
-    log "Starte Training in tmux-Sitzung '$NAME' (Fenster darf zu: tmux attach -t $NAME)"
-    tmux kill-session -t "$NAME" 2>/dev/null || true
-    tmux new-session -d -s "$NAME" \
-        "LUCY_INNER=1 WAKE_WORD='$WORD' WAKE_DIR='$W' POS_SAMPLES='$POS_SAMPLES' TRAIN_STEPS='$TRAIN_STEPS' bash '$W/train.sh' 2>&1 | tee -a '$W/training.log'; echo; echo 'Fertig. Enter zum Schliessen.'; read"
-    exec tmux attach -t "$NAME"
+    # Neue Datei + mv statt Überschreiben: ein laufendes Training liest sein Skript noch (bash liest
+    # zeilenweise nach), Überschreiben an Ort und Stelle würde es durcheinanderbringen.
+    SCRIPT="$W/train$SUF.sh"
+    if [ "$SELF" != "$SCRIPT" ]; then
+        cp "$SELF" "$SCRIPT.neu" && mv -f "$SCRIPT.neu" "$SCRIPT"
+    fi
+    log "Starte Training in tmux-Sitzung '$SESSION' (Fenster darf zu: tmux attach -t $SESSION)"
+    # Nur die eigene Sitzung neu starten; der Nachtmodus lässt ein laufendes normales Training in Ruhe
+    tmux kill-session -t "$SESSION" 2>/dev/null || true
+    tmux new-session -d -s "$SESSION" \
+        "LUCY_INNER=1 LUCY_NACHT='$NACHT' NACHT_BIS='$NACHT_BIS' WAKE_WORD='$WORD' WAKE_DIR='$W' POS_SAMPLES='$POS_SAMPLES' TRAIN_STEPS='$TRAIN_STEPS' bash '$SCRIPT' 2>&1 | tee -a '$W/training$SUF.log'; echo; echo 'Fertig. Enter zum Schliessen.'; read"
+    exec tmux attach -t "$SESSION"
 fi
 
 # ---------- Teil 2: das eigentliche Training (läuft in tmux) ----------
@@ -111,14 +140,19 @@ log "Prüfe, ob TensorFlow die GPU sieht"
     2>/dev/null || die "TensorFlow findet keine GPU. Auf der CPU würde das Training Tage dauern."
 
 # --- Sprachbeispiele erzeugen
-gen() { # gen <text> <anzahl> <zielordner>
-    local text="$1" n="$2" out="$3" tmp
+gen() { # gen <text> <anzahl> <zielordner> [en|de]
+    local text="$1" n="$2" out="$3" lang="${4:-en}" tmp model speakers
+    if [ "$lang" = de ]; then
+        model="$PIPER_MODEL_DE"; speakers=230 # deutsches MLS-Modell hat nur 236 Sprecher
+    else
+        model="$PIPER_MODEL"; speakers=500
+    fi
     tmp="$W/tmp_gen"
     rm -rf "$tmp"
-    PYTHONPATH="$W/piper-sample-generator" "$PY_PIPER" -m piper_sample_generator "$text" --model "$PIPER_MODEL" \
-        --max-samples "$n" --batch-size 50 --max-speakers 500 --output-dir "$tmp"
+    PYTHONPATH="$W/piper-sample-generator" "$PY_PIPER" -m piper_sample_generator "$text" --model "$model" \
+        --max-samples "$n" --batch-size 50 --max-speakers "$speakers" --output-dir "$tmp"
     local tag
-    tag="$(echo "$text" | tr -c 'a-zA-Z0-9' '_')"
+    tag="${lang}_$(echo "$text" | tr -c 'a-zA-Z0-9' '_')"
     mkdir -p "$out"
     for f in "$tmp"/*.wav; do mv "$f" "$out/${tag}_$(basename "$f")"; done
     rm -rf "$tmp"
@@ -136,20 +170,91 @@ if [ ! -s "$PIPER_MODEL" ]; then
             https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
     fi
 fi
-
-if ! is_done positives; then
-    log "Erzeuge $POS_SAMPLES Beispiele für '$WORD' (GPU)"
-    rm -rf positive_samples
-    per=$(( POS_SAMPLES / ${#POS_TEXTS[@]} ))
-    for t in "${POS_TEXTS[@]}"; do gen "$t" "$per" positive_samples; done
-    done_mark positives
+PIPER_MODEL_DE="piper-sample-generator/models/de_DE-mls-medium.pt"
+if [ -n "$NACHT" ] && [ ! -s "$PIPER_MODEL_DE" ]; then
+    wget -q --show-progress -O "$PIPER_MODEL_DE" \
+        https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/de_DE-mls-medium.pt
 fi
 
-if ! is_done negatives_tts; then
+# --- Nachtmodus: auf das normale Training warten, dessen Zwischendaten aufräumen, Platz prüfen
+gb() { echo $(( $1 / 1024 / 1024 / 1024 )); }
+if [ -n "$NACHT" ] && ! is_done "positives$SUF"; then
+    if pgrep -f microwakeword.model_train_eval >/dev/null; then
+        log "Warte, bis das laufende normale Training fertig ist (GPU-Speicher reicht nicht für beides)"
+        while pgrep -f microwakeword.model_train_eval >/dev/null; do sleep 60; done
+        sleep 60 # Ergebnis einsammeln lassen
+    fi
+    [ -s "ergebnis/${NAME}.tflite" ] && log "Normales Modell liegt sicher in $W/ergebnis/"
+
+    # Platzbedarf aus dem normalen Lauf hochrechnen (Bytes pro Beispiel inkl. Merkmale)
+    PER_POS=0; PER_ADV=0
+    if [ -d positive_samples ] && [ -d positive_features ]; then
+        n=$(find positive_samples -name '*.wav' | wc -l)
+        [ "$n" -gt 0 ] && PER_POS=$(( $(du -sb positive_samples positive_features | awk '{s+=$1} END {print s}') / n ))
+    fi
+    if [ -d adversarial_samples ] && [ -d adversarial_features ]; then
+        n=$(find adversarial_samples -name '*.wav' | wc -l)
+        [ "$n" -gt 0 ] && PER_ADV=$(( $(du -sb adversarial_samples adversarial_features | awk '{s+=$1} END {print s}') / n ))
+    fi
+    [ "$PER_POS" -gt 0 ] || PER_POS=400000
+    [ "$PER_ADV" -gt 0 ] || PER_ADV=$PER_POS
+
+    # Zwischendaten des normalen Laufs werden nicht mehr gebraucht (Ergebnis bleibt)
+    log "Räume Zwischendaten des normalen Laufs auf"
+    rm -rf positive_samples adversarial_samples positive_features adversarial_features
+
+    NPOS=0; for e in "${NACHT_POS[@]}"; do NPOS=$(( NPOS + ${e%%|*} )); done
+    NADV=0; for e in "${NACHT_NEG[@]}"; do NADV=$(( NADV + ${e%%|*} )); done
+    NEED=$(( NPOS * PER_POS + NADV * PER_ADV ))
+    FREE=$(df -B1 --output=avail "$W" | tail -1 | tr -dc '0-9')
+    if grep -qi microsoft /proc/version 2>/dev/null && [ -d /mnt/c ]; then
+        WFREE=$(df -B1 --output=avail /mnt/c | tail -1 | tr -dc '0-9')
+        [ "$WFREE" -lt "$FREE" ] && FREE=$WFREE
+    fi
+    RESERVE=$(( 5 * 1024 * 1024 * 1024 ))
+    log "Platz: brauche ca. $(gb "$NEED") GB, frei $(gb "$FREE") GB (5 GB bleiben als Reserve)"
+    SCALE=100
+    if [ $(( NEED + RESERVE )) -gt "$FREE" ]; then
+        SCALE=$(( (FREE - RESERVE) * 100 / NEED ))
+        [ "$SCALE" -ge 30 ] || die "Zu wenig Platz auf C: für den Nachtlauf (frei $(gb "$FREE") GB, gebraucht $(gb $(( NEED + RESERVE ))) GB)."
+        log "Zu wenig Platz für alles: nehme ${SCALE} % der Beispiele"
+    fi
+    echo "$SCALE" > .nacht_scale
+fi
+SCALE=$(cat .nacht_scale 2>/dev/null || echo 100)
+
+gen_list() { # gen_list <zielordner> <anzahl|sprache|text>...
+    local out="$1" e n lang text; shift
+    for e in "$@"; do
+        n="${e%%|*}"; e="${e#*|}"; lang="${e%%|*}"; text="${e#*|}"
+        n=$(( n * SCALE / 100 ))
+        log "  $n× '$text' ($lang)"
+        gen "$text" "$n" "$out" "$lang"
+    done
+}
+
+if ! is_done "positives$SUF"; then
+    rm -rf "positive_samples$SUF"
+    if [ -n "$NACHT" ]; then
+        log "Erzeuge Beispiele für '$WORD' (englische + deutsche Stimmen, GPU)"
+        gen_list "positive_samples$SUF" "${NACHT_POS[@]}"
+    else
+        log "Erzeuge $POS_SAMPLES Beispiele für '$WORD' (GPU)"
+        per=$(( POS_SAMPLES / ${#POS_TEXTS[@]} ))
+        for t in "${POS_TEXTS[@]}"; do gen "$t" "$per" positive_samples; done
+    fi
+    done_mark "positives$SUF"
+fi
+
+if ! is_done "negatives_tts$SUF"; then
     log "Erzeuge ähnlich klingende Gegenbeispiele"
-    rm -rf adversarial_samples
-    for t in "${NEG_TEXTS[@]}"; do gen "$t" 400 adversarial_samples; done
-    done_mark negatives_tts
+    rm -rf "adversarial_samples$SUF"
+    if [ -n "$NACHT" ]; then
+        gen_list "adversarial_samples$SUF" "${NACHT_NEG[@]}"
+    else
+        for t in "${NEG_TEXTS[@]}"; do gen "$t" 400 adversarial_samples; done
+    fi
+    done_mark "negatives_tts$SUF"
 fi
 
 # --- Hintergrund-Geräusche und Raumhall
@@ -253,46 +358,84 @@ for split, name, rep, slide in (("training", "train", 2, 10), ("validation", "va
 EOF
 }
 
-if ! is_done features_pos; then
+if ! is_done "features_pos$SUF"; then
     log "Berechne Merkmale der '$WORD'-Beispiele"
-    rm -rf positive_features
-    features positive_samples positive_features
-    done_mark features_pos
+    rm -rf "positive_features$SUF"
+    features "positive_samples$SUF" "positive_features$SUF"
+    done_mark "features_pos$SUF"
 fi
 
-if ! is_done features_neg; then
+if ! is_done "features_neg$SUF"; then
     log "Berechne Merkmale der Gegenbeispiele"
-    rm -rf adversarial_features
-    features adversarial_samples adversarial_features
-    done_mark features_neg
+    rm -rf "adversarial_features$SUF"
+    features "adversarial_samples$SUF" "adversarial_features$SUF"
+    done_mark "features_neg$SUF"
+fi
+
+# Nachtmodus: Schrittzahl aus der gemessenen Geschwindigkeit des normalen Laufs, fertig bis NACHT_BIS
+# (minus 45 min für Test/Export und 1 h Puffer). Zwei Phasen: erst grob, dann feiner (kleinere Lernrate).
+PHASES="$TRAIN_STEPS"
+LRS="0.001"
+if [ -n "$NACHT" ]; then
+    STEPS=$("$PY_TRAIN" - "$NACHT_BIS" <<'EOF'
+import datetime as dt, os, sys, yaml
+now = dt.datetime.now()
+h, m = map(int, sys.argv[1].split(":"))
+end = now.replace(hour=h, minute=m, second=0, microsecond=0)
+if end <= now:
+    end += dt.timedelta(days=1)
+per_step = 0.25  # Sekunden; vorsichtiger Standard, falls nichts gemessen werden kann
+try:
+    t0 = os.path.getmtime("training_parameters.yaml")
+    t1 = os.path.getmtime("train_eval.log")
+    with open("training_parameters.yaml") as f:
+        n = sum(yaml.safe_load(f)["training_steps"])
+    if t1 > t0 and n > 0:
+        per_step = (t1 - t0) / n
+except Exception:
+    pass
+budget = (end - now).total_seconds() - 45 * 60 - 60 * 60
+steps = int(budget / per_step) // 1000 * 1000
+steps = max(20000, min(150000, steps))
+print(f"{per_step:.3f} s/Schritt, Budget {budget/3600:.1f} h -> {steps} Schritte", file=sys.stderr)
+print(steps)
+EOF
+)
+    S1=$(( STEPS * 3 / 4 / 1000 * 1000 )); S2=$(( STEPS - S1 ))
+    PHASES="$S1,$S2"
+    LRS="0.001,0.0001"
 fi
 
 # --- Training
-log "Schreibe Trainings-Einstellungen"
-"$PY_TRAIN" - "$TRAIN_STEPS" <<'EOF'
+log "Schreibe Trainings-Einstellungen (Schritte: $PHASES, Lernraten: $LRS)"
+"$PY_TRAIN" - "$PHASES" "$LRS" "$SUF" "$TRAIN_DIR" <<'EOF'
 import sys, yaml
-steps = int(sys.argv[1])
+steps = [int(x) for x in sys.argv[1].split(",")]
+lrs = [float(x) for x in sys.argv[2].split(",")]
+suf, train_dir = sys.argv[3], sys.argv[4]
+k = len(steps)
 def feat(d, w, truth, trunc):
     return {"features_dir": d, "sampling_weight": w, "penalty_weight": 1.0,
             "truth": truth, "truncation_strategy": trunc, "type": "mmap"}
 config = {
     "window_step_ms": 10,
-    "train_dir": "trained_models/wakeword",
+    "train_dir": train_dir,
     "features": [
-        feat("positive_features", 2.0, True, "truncate_start"),
-        feat("adversarial_features", 5.0, False, "truncate_start"),
+        feat("positive_features" + suf, 2.0, True, "truncate_start"),
+        feat("adversarial_features" + suf, 5.0, False, "truncate_start"),
         feat("negative_datasets/speech", 10.0, False, "random"),
         feat("negative_datasets/dinner_party", 10.0, False, "random"),
         feat("negative_datasets/no_speech", 5.0, False, "random"),
         feat("negative_datasets/dinner_party_eval", 0.0, False, "split"),
     ],
-    "training_steps": [steps],
-    "positive_class_weight": [1],
-    "negative_class_weight": [20],
-    "learning_rates": [0.001],
+    # alle Listen pro Phase gleich lang
+    "training_steps": steps,
+    "positive_class_weight": [1] * k,
+    "negative_class_weight": [20] * k,
+    "learning_rates": lrs,
     "batch_size": 128,
-    "time_mask_max_size": [0], "time_mask_count": [0],
-    "freq_mask_max_size": [0], "freq_mask_count": [0],
+    "time_mask_max_size": [0] * k, "time_mask_count": [0] * k,
+    "freq_mask_max_size": [0] * k, "freq_mask_count": [0] * k,
     "eval_step_interval": 500,
     "clip_duration_ms": 1500,
     # Erst: höchstens 0,5 Fehlauslöser pro Stunde (Partygeräusche), dann maximale Trefferquote
@@ -300,13 +443,13 @@ config = {
     "minimization_metric": "ambient_false_positives_per_hour",
     "maximization_metric": "average_viable_recall",
 }
-with open("training_parameters.yaml", "w") as f:
+with open(f"training_parameters{suf}.yaml", "w") as f:
     yaml.dump(config, f)
 EOF
 
-log "Training ($TRAIN_STEPS Schritte, RTX 3070: grob 1–3 Stunden)"
+log "Training ($PHASES Schritte)"
 "$PY_TRAIN" -m microwakeword.model_train_eval \
-    --training_config=training_parameters.yaml \
+    --training_config="training_parameters$SUF.yaml" \
     --train 1 \
     --restore_checkpoint 1 \
     --test_tf_nonstreaming 0 \
@@ -322,22 +465,24 @@ log "Training ($TRAIN_STEPS Schritte, RTX 3070: grob 1–3 Stunden)"
     --residual_connection "0,0,0,0" \
     --first_conv_filters 32 \
     --first_conv_kernel_size 5 \
-    --stride 3 2>&1 | tee train_eval.log
+    --stride 3 2>&1 | tee "train_eval$SUF.log"
 
 # --- Ergebnis einsammeln
-MODEL="trained_models/wakeword/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
-[ -s "$MODEL" ] || die "Kein Modell entstanden, siehe $W/train_eval.log"
-mkdir -p ergebnis
-cp "$MODEL" "ergebnis/${NAME}.tflite"
-cp train_eval.log ergebnis/train_eval.log
-cp training_parameters.yaml ergebnis/
-cat > "ergebnis/${NAME}.json" <<EOF
+MODEL="$TRAIN_DIR/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
+[ -s "$MODEL" ] || die "Kein Modell entstanden, siehe $W/train_eval$SUF.log"
+LANGS='"en"'
+[ -n "$NACHT" ] && LANGS='"en", "de"'
+mkdir -p "$ERG"
+cp "$MODEL" "$ERG/${NAME}.tflite"
+cp "train_eval$SUF.log" "$ERG/train_eval.log"
+cp "training_parameters$SUF.yaml" "$ERG/training_parameters.yaml"
+cat > "$ERG/${NAME}.json" <<EOF
 {
   "type": "micro",
   "wake_word": "${WORD}",
   "author": "L8teNever",
   "model": "${NAME}.tflite",
-  "trained_languages": ["en"],
+  "trained_languages": [${LANGS}],
   "version": 2,
   "micro": {
     "probability_cutoff": 0.97,
@@ -348,14 +493,14 @@ cat > "ergebnis/${NAME}.json" <<EOF
   }
 }
 EOF
-cat > ergebnis/LIES-MICH.txt <<EOF
+cat > "$ERG/LIES-MICH.txt" <<EOF
 ${WORD}-Wake-Word (microWakeWord), trainiert $(date '+%d.%m.%Y %H:%M').
 probability_cutoff in ${NAME}.json ist ein Startwert. Die Testergebnisse am Ende von
 train_eval.log zeigen Trefferquote und Fehlauslöser je Schwelle, danach anpassen.
 Nur für private, nicht-kommerzielle Nutzung (Lizenzen der Trainingsdaten).
 EOF
 
-log "FERTIG: $W/ergebnis/${NAME}.tflite"
+log "FERTIG: $W/$ERG/${NAME}.tflite"
 if grep -qi microsoft /proc/version 2>/dev/null; then
-    echo "Im Windows-Explorer: \\\\wsl\$\\Ubuntu${W}/ergebnis"
+    echo "Im Windows-Explorer: \\\\wsl\$\\Ubuntu${W}/$ERG"
 fi
