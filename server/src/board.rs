@@ -200,6 +200,12 @@ pub fn set_muted(room: &Room, muted: bool) {
     }
 }
 
+pub fn set_volume(hub: &Hub, room: &Room, volume: u32) {
+    room.cfg.lock().unwrap().volume = volume.min(100);
+    room.send_volume();
+    hub.save_rooms();
+}
+
 pub fn change_volume(hub: &Hub, room: &Room, delta: i32) {
     {
         let mut c = room.cfg.lock().unwrap();

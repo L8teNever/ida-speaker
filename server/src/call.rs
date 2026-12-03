@@ -54,7 +54,14 @@ pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
         .collect();
     // Name in der Spotify-App (leer, solange Spotify hier nicht verbunden ist): dann steuert IDA dieses Gerät
     // oneshot: ein Wake-Word = ein Befehl. IDA begrüßt nicht, führt aus, antwortet kurz und legt auf.
-    serde_json::json!({ "prompt": prompt, "smart_home": s.smart_home, "oneshot": true, "spotify": room.spotify_name(), "timers": timers })
+    serde_json::json!({
+        "prompt": prompt,
+        "smart_home": s.smart_home,
+        "oneshot": true,
+        "spotify": room.spotify_name(),
+        "timers": timers,
+        "volume": room.cfg().volume,
+    })
 }
 
 /// Anfrage an IDAs Voice-Dienst als dieser Raum (`/device/<path>` mit Gerätename und Schlüssel).
@@ -388,6 +395,16 @@ async fn talk(
                                 }
                                 _ => room.log(format!("Timer: unbekannter Befehl {}", m.action)),
                             },
+                            // "volume": Lautstärke des ganzen Raums (Stimme und Musik), action = set (value 0–100) oder step (value ±)
+                            "volume" => {
+                                let v = m.value.unwrap_or(0);
+                                match m.action.as_str() {
+                                    "set" => crate::board::set_volume(hub, room, v.clamp(0, 100) as u32),
+                                    "step" => crate::board::change_volume(hub, room, v.clamp(-100, 100) as i32),
+                                    _ => {}
+                                }
+                                room.log(format!("Lautstärke: {} %", room.cfg().volume));
+                            }
                             "music" => {
                                 let msg = match crate::spotify::Ctrl::parse(&m.action, m.value, &m.uri).map(|c| room.music(c)) {
                                     Some(true) => format!("Musik: {}", m.action),
