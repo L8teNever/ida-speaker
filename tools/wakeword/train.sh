@@ -69,6 +69,16 @@ cd "$W"
 mkdir -p .done
 NPROC="$(nproc)"
 
+# Installiert Pakete in eine venv. Schlägt es fehl (z. B. kaputte Datei im uv-Cache nach vollem
+# Laufwerk), wird der Cache geleert und einmal neu geladen.
+uvi() {
+    local venv="$1"; shift
+    VIRTUAL_ENV="$venv" uv pip install "$@" && return 0
+    log "Installation fehlgeschlagen, leere uv-Cache und lade neu"
+    uv cache clean
+    VIRTUAL_ENV="$venv" uv pip install --refresh "$@"
+}
+
 # --- Umgebungen: zwei getrennte venvs, damit torch und TensorFlow sich nicht die CUDA-Pakete zerschiessen
 if ! is_done venv_piper; then
     log "Python-Umgebung für Piper (Sprachbeispiele)"
@@ -77,7 +87,7 @@ if ! is_done venv_piper; then
         wget -q --show-progress -O models/en_US-libritts_r-medium.pt \
         https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
     uv venv -q --clear --python 3.10 venv-piper
-    VIRTUAL_ENV="$W/venv-piper" uv pip install "piper-sample-generator>=3.2" torch torchaudio
+    uvi "$W/venv-piper" "piper-sample-generator>=3.2" torch torchaudio
     done_mark venv_piper
 fi
 
@@ -85,7 +95,7 @@ if ! is_done venv_train; then
     log "Python-Umgebung für das Training (TensorFlow + microWakeWord)"
     [ -d microWakeWord ] || git clone -q https://github.com/kahrendt/microWakeWord
     uv venv -q --clear --python 3.10 venv-train
-    VIRTUAL_ENV="$W/venv-train" uv pip install \
+    uvi "$W/venv-train" \
         "git+https://github.com/whatsnowplaying/audio-metadata@d4ebb238e6a401bb1a5aaaac60c9e2b3cb30929f" \
         -e ./microWakeWord "tensorflow[and-cuda]" "datasets[audio]<4" scipy tqdm pyyaml
     done_mark venv_train
