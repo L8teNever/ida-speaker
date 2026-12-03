@@ -163,28 +163,32 @@ static void on_link(bool connected)
 // ---------------------------------------------------------------------------------------------
 // Tasten
 
+// Ohne Gespräch startet jede Taste eins, genau wie das Wake-Word (stumm: erst wieder einschalten).
+// Im Gespräch: lauter/leiser ändern die Lautstärke, Mitte und BOOT beenden es.
+// Ohne Server gehen lauter/leiser direkt am Board.
 static void on_short(uint32_t btn)
 {
     bool online = link_connected();
-    if (btn == BOARD_BTN_UP || btn == BOARD_BTN_DOWN) {
-        bool up = btn == BOARD_BTN_UP;
-        if (online) {
-            send_button(up ? "volume_up" : "volume_down"); // Server merkt sich die Lautstärke und schickt sie zurück
-        } else {
+    bool volume_btn = btn == BOARD_BTN_UP || btn == BOARD_BTN_DOWN;
+    bool up = btn == BOARD_BTN_UP;
+    if (!online) {
+        if (volume_btn) {
             set_volume(s_volume + (up ? 10 : -10));
             s_show_volume_until = now_ms() + 1500;
         }
-    } else if (btn == BOARD_BTN_MAIN) {
-        if (server_active() || now_ms() < s_local_wake_until) {
+    } else if (server_active() || now_ms() < s_local_wake_until) {
+        if (volume_btn) {
+            send_button(up ? "volume_up" : "volume_down"); // Server merkt sich die Lautstärke und schickt sie zurück
+        } else {
             s_local_wake_until = 0;
             player_flush();
             send_button("stop");
-        } else if (s_muted) {
-            send_button("unmute");
-            s_muted = false;
-        } else {
-            start_talking();
         }
+    } else if (s_muted) {
+        send_button("unmute");
+        s_muted = false;
+    } else {
+        start_talking();
     }
 }
 
@@ -202,12 +206,12 @@ static void on_long(uint32_t btn)
 static void buttons_poll(void)
 {
     static uint32_t last;
-    static int64_t since[3];
-    static bool long_done[3];
+    static int64_t since[4];
+    static bool long_done[4];
     uint32_t now = board_buttons();
-    const uint32_t bits[3] = {BOARD_BTN_UP, BOARD_BTN_MAIN, BOARD_BTN_DOWN};
+    const uint32_t bits[4] = {BOARD_BTN_UP, BOARD_BTN_MAIN, BOARD_BTN_DOWN, BOARD_BTN_BOOT};
     int64_t t = now_ms();
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         bool down = now & bits[i];
         bool was = last & bits[i];
         if (down && !was) {

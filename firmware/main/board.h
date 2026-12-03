@@ -12,10 +12,12 @@
 #define BOARD_MIC_FORMAT "RMNM"
 #define BOARD_LED_COUNT 7
 
-// Tasten am IO-Expander (TCA9555, EXIO 9/10/11). Bitmaske für board_buttons().
+// Tasten am IO-Expander (TCA9555, EXIO 9/10/11) und BOOT (GPIO 0). Bitmaske für board_buttons().
+// RESET ist fest verdrahtet (startet den Chip neu) und lässt sich nicht abfragen.
 #define BOARD_BTN_UP (1u << 0)   // EXIO 9: lauter
 #define BOARD_BTN_MAIN (1u << 1) // EXIO 10: Mitte (Sprechen/Stopp, lang = stumm)
 #define BOARD_BTN_DOWN (1u << 2) // EXIO 11: leiser
+#define BOARD_BTN_BOOT (1u << 3) // GPIO 0: BOOT-Taste, nach dem Start frei nutzbar
 
 esp_err_t board_init(void);
 

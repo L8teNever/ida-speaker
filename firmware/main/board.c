@@ -2,6 +2,7 @@
 #include "board.h"
 
 #include <string.h>
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "esp_check.h"
@@ -25,6 +26,7 @@ static const char *TAG = "board";
 #define PIN_I2S_DIN GPIO_NUM_15
 #define PIN_I2S_DOUT GPIO_NUM_16
 #define PIN_LED GPIO_NUM_38
+#define PIN_BTN_BOOT GPIO_NUM_0 // BOOT-Taste, gedrückt = low
 
 // IO-Expander: Verstärker an EXIO 8, Tasten an EXIO 9/10/11 (gedrückt = low)
 #define EXIO_PA IO_EXPANDER_PIN_NUM_8
@@ -171,6 +173,12 @@ esp_err_t board_init(void)
     if (led_init() != ESP_OK) {
         ESP_LOGE(TAG, "LED-Ring nicht gefunden");
     }
+    const gpio_config_t boot = {
+        .pin_bit_mask = 1ULL << PIN_BTN_BOOT,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&boot);
     s_play_buf = heap_caps_malloc(PLAY_FRAME_MAX * 2 * sizeof(int32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     return s_play_buf ? ESP_OK : ESP_ERR_NO_MEM;
 }
@@ -210,14 +218,14 @@ void board_set_volume(int volume)
 
 uint32_t board_buttons(void)
 {
+    uint32_t pressed = gpio_get_level(PIN_BTN_BOOT) == 0 ? BOARD_BTN_BOOT : 0;
     if (!s_exio) {
-        return 0;
+        return pressed;
     }
     uint32_t level = 0;
     if (esp_io_expander_get_level(s_exio, EXIO_BTN_UP | EXIO_BTN_MAIN | EXIO_BTN_DOWN, &level) != ESP_OK) {
-        return 0;
+        return pressed;
     }
-    uint32_t pressed = 0;
     if (!(level & EXIO_BTN_UP)) {
         pressed |= BOARD_BTN_UP;
     }

@@ -40,15 +40,22 @@ Mehrere Boards: einfach jedes genauso einrichten, jedes wird ein eigener Raum. K
 
 ## Bedienung
 
-| Taste | kurz | lang (1 s) |
-| --- | --- | --- |
-| links (EXIO 9) | lauter | – |
-| Mitte (EXIO 10) | sprechen / laufendes Gespräch beenden / Stumm aus | stumm an/aus (8 s: Setup) |
-| rechts (EXIO 11) | leiser | – |
+Ohne Gespräch startet **jede Taste** (außer RESET) ein Gespräch, genau wie das Wake-Word. Ist das Board stumm,
+schaltet der erste Druck nur den Ton wieder ein.
+
+| Taste | kurz, ohne Gespräch | kurz, im Gespräch | lang (1 s) |
+| --- | --- | --- | --- |
+| links (EXIO 9) | sprechen | lauter | – |
+| Mitte (EXIO 10) | sprechen / Stumm aus | Gespräch beenden | stumm an/aus (8 s: Setup) |
+| rechts (EXIO 11) | sprechen | leiser | – |
+| BOOT (GPIO 0) | sprechen | Gespräch beenden | – |
+
+Ohne Server-Verbindung ändern links und rechts die Lautstärke direkt am Board. Die Lautstärke außerhalb
+eines Gesprächs stellst du auf der Server-Website ein.
 
 Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
 
-LED-Ring: aus = wartet aufs Wort · blauer Lauf = verbindet · hellblau = hört zu · grün pulsierend = IDA spricht ·
+LED-Ring: aus = wartet aufs Wort · blauer Lauf = verbindet · hellblau = Mikrofon offen, Ruhe · weiß = Server hört Sprechen · grün pulsierend = IDA spricht ·
 rot = stumm · orange blinkend = WLAN oder Server fehlt · lila = Setup · weiße Balken = Lautstärke.
 
 ## Wake-Word

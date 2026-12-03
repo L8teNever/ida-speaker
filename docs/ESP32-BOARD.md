@@ -78,9 +78,9 @@ ESP-IDF 5.5 in C, Details und Aufspielen in `firmware/README.md`.
 1. Start: beim ersten Mal Setup-Hotspot `IDA-Board-XXXX` (WLAN, Server, Raum), danach WLAN und `ws://<server>:8080/board`,
    `hello` mit MAC, bei Abbruch neu verbinden.
 2. Zuhören: ES7210 (2 Mikrofone + Lautsprecher-Referenz), esp-sr AFE mit Echo-Filter, Wake-Word „Computer“ (WakeNet).
-3. Bei Wake-Word oder mittlerer Taste: `wake` senden und sofort das gefilterte Mikrofon streamen, bis `idle` oder `muted` kommt.
+3. Bei Wake-Word oder einer Taste (ohne laufendes Gespräch startet jede Taste eins): `wake` senden und sofort das gefilterte Mikrofon streamen, bis `idle` oder `muted` kommt.
 4. Abspielen: Ringpuffer (150 ms Vorlauf) → ES8311 → Verstärker (EXIO 8). Bei `stop` Puffer leeren.
-5. LED-Ring zeigt den Zustand, Tasten: lauter, leiser, Mitte (sprechen/stoppen, lang stumm, 8 s Setup).
+5. LED-Ring zeigt den Zustand, Tasten: ohne Gespräch startet jede (auch BOOT) eins; im Gespräch lauter, leiser, Mitte/BOOT beenden (Mitte lang stumm, 8 s Setup).
 6. Partitionen sind OTA-fähig; das Update übers Netz selbst fehlt noch.
 
 ### Wake-Word
