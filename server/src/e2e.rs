@@ -319,6 +319,8 @@ async fn timer_klingelt_ueber_das_board() {
     .await;
     assert!(got.is_ok(), "Klingelton kam nicht");
     assert!(room.ringing.load(std::sync::atomic::Ordering::Relaxed));
+    // Beim Klingeln bleibt das Wake-Word am Board an (nicht "talking", auch während der Ton läuft)
+    assert_eq!(room.state_name(), "ringing");
     assert!(room.timer_list().is_empty());
     // Wake-Word (bzw. Taste) beendet das Klingeln, stumm geschaltet die Taste mit „unmute“
     for (muted, msg) in [

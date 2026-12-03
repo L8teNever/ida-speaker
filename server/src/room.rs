@@ -386,6 +386,13 @@ impl Room {
         let call = *self.call.lock().unwrap();
         if call == CallPhase::Connecting {
             "connecting"
+        } else if call == CallPhase::Idle
+            && self.ringing.load(Ordering::Relaxed)
+            && !self.muted.load(Ordering::Relaxed)
+        {
+            // Nicht "talking": dabei schaltet das Board das Wake-Word ab, und „Computer“ soll das Klingeln beenden.
+            // Ältere Firmware kennt "ringing" nicht und behandelt es wie "idle" (Wake-Word an, Mikrofon zu).
+            "ringing"
         } else if self.playing() {
             "talking"
         } else if call == CallPhase::Active {

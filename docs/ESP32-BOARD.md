@@ -58,7 +58,8 @@ von der Website gestartet wurde, nicht nur nach eigenem `wake`).
 
 Zum Board (Text/JSON):
 - `welcome` { room, volume, muted, wake_level }
-- `state` { idle | muted | connecting | listening | talking }: für die LEDs, nur bei Änderung.
+- `state` { idle | muted | connecting | listening | talking | ringing }: für die LEDs, nur bei Änderung.
+  `ringing` = Wecker/Timer klingelt: Wake-Word bleibt an (das Wort beendet das Klingeln), Mikrofon zu. Unbekannte Zustände behandelt das Board wie `idle`.
 - `speech` { on }: ab dem Wake-Word spricht gerade jemand (hält das Gespräch offen). Als Sprechen zählt das Dreifache des Grundrauschens (aus `stats`), höchstens `speech_rms`. Das Board leuchtet dabei blau, sonst ist der Ring aus.
 - `stop`: Wiedergabepuffer sofort leeren.
 - `volume` { value }: 0–100.

@@ -12,7 +12,7 @@
 //!
 //! Zum Board (Text/JSON):
 //! - `{"type":"welcome","room":"Küche","volume":70,"muted":false}`
-//! - `{"type":"state","state":"idle"|"muted"|"connecting"|"listening"|"talking"}`
+//! - `{"type":"state","state":"idle"|"muted"|"connecting"|"listening"|"talking"|"ringing"}`
 //! - `{"type":"speech","on":true|false}` – ab dem Wake-Word: gerade spricht jemand (Pegel deutlich über dem Grundrauschen).
 //!   Das Board zeigt das am Ring, damit man sieht, was der Server als Sprechen erkennt.
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
