@@ -384,14 +384,17 @@ h, m = map(int, sys.argv[1].split(":"))
 end = now.replace(hour=h, minute=m, second=0, microsecond=0)
 if end <= now:
     end += dt.timedelta(days=1)
-per_step = 0.25  # Sekunden; vorsichtiger Standard, falls nichts gemessen werden kann
+# Sekunden pro Schritt inkl. Validierung alle 500 Schritte. Gemessen an einer RTX 3070 (WSL):
+# ca. 0,57 s reine Trainingszeit; die Validierung kommt dazu. Standard daher vorsichtig 0,8 s.
+per_step = 0.8
 try:
+    # Nur messen, wenn der normale Lauf wirklich fertig wurde (abgebrochene Läufe verfälschen das)
     t0 = os.path.getmtime("training_parameters.yaml")
-    t1 = os.path.getmtime("train_eval.log")
+    t1 = os.path.getmtime("ergebnis/lucy.tflite")
     with open("training_parameters.yaml") as f:
         n = sum(yaml.safe_load(f)["training_steps"])
     if t1 > t0 and n > 0:
-        per_step = (t1 - t0) / n
+        per_step = max(0.2, (t1 - t0) / n)
 except Exception:
     pass
 budget = (end - now).total_seconds() - 45 * 60 - 60 * 60
