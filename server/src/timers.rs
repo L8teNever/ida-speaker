@@ -75,7 +75,11 @@ const TIMER_AUS: &[u8] = include_bytes!("sounds/timer-aus.pcm");
 
 pub fn off_clip(alarm: bool) -> Vec<i16> {
     let raw = if alarm { WECKER_AUS } else { TIMER_AUS };
-    raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect()
+    raw.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| i16::from_le_bytes(*c))
+        .collect()
 }
 
 /// Klingeln beenden und kurz ansagen, was aus ist. `true` = es hat geklingelt.
