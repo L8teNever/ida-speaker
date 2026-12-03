@@ -61,6 +61,7 @@ fn room_json(r: &Room) -> Value {
         "last_result": i.last_result,
         "last_call_at": i.last_call_at,
         "stats": i.stats,
+        "firmware": i.firmware,
         "spotify": r.spotify.lock().unwrap().clone(),
         "texts": i.texts.iter().map(|(w, t)| json!({ "who": w, "text": t })).collect::<Vec<_>>(),
         "logs": i.logs.iter().rev().take(40).collect::<Vec<_>>(),

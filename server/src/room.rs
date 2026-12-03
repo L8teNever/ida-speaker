@@ -86,6 +86,8 @@ pub struct Info {
     pub last_call_at: u64,
     /// Letzte Pegel-Meldung des Boards (Mikrofon-Kanäle, Wake-Word), zur Fehlersuche.
     pub stats: serde_json::Value,
+    /// Firmware-Version des Boards (aus dem hello), für „Update verfügbar“ in IDA.
+    pub firmware: String,
 }
 
 pub struct Room {

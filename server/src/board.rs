@@ -66,6 +66,7 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
     let serial = room.attach(tx);
     room.log(format!("Board verbunden{}", version_note(&version)));
+    room.info.lock().unwrap().firmware = version;
     let welcome = serde_json::json!({
         "type": "welcome",
         "room": room.name(),
