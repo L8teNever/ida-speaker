@@ -82,10 +82,6 @@ uvi() {
 # --- Umgebungen: zwei getrennte venvs, damit torch und TensorFlow sich nicht die CUDA-Pakete zerschiessen
 if ! is_done venv_piper; then
     log "Python-Umgebung für Piper (Sprachbeispiele)"
-    mkdir -p models
-    [ -s models/en_US-libritts_r-medium.pt ] || \
-        wget -q --show-progress -O models/en_US-libritts_r-medium.pt \
-        https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
     uv venv -q --clear --python 3.10 venv-piper
     uvi "$W/venv-piper" "piper-sample-generator>=3.2" torch torchaudio
     done_mark venv_piper
@@ -113,7 +109,7 @@ gen() { # gen <text> <anzahl> <zielordner>
     local text="$1" n="$2" out="$3" tmp
     tmp="$W/tmp_gen"
     rm -rf "$tmp"
-    "$PY_PIPER" -m piper_sample_generator "$text" --model models/en_US-libritts_r-medium.pt \
+    PYTHONPATH="$W/piper-sample-generator" "$PY_PIPER" -m piper_sample_generator "$text" --model "$PIPER_MODEL" \
         --max-samples "$n" --batch-size 50 --max-speakers 500 --output-dir "$tmp"
     local tag
     tag="$(echo "$text" | tr -c 'a-zA-Z0-9' '_')"
@@ -121,6 +117,19 @@ gen() { # gen <text> <anzahl> <zielordner>
     for f in "$tmp"/*.wav; do mv "$f" "$out/${tag}_$(basename "$f")"; done
     rm -rf "$tmp"
 }
+
+# Das LibriTTS-Modell (.pt) braucht das Modul piper_train, das nur im Git-Repo liegt (nicht im pip-Paket)
+# Die Modell-Konfiguration (.pt.json) liegt ebenfalls dort, daher kommt das Modell in diesen Ordner.
+[ -d piper-sample-generator/piper_train ] || { rm -rf piper-sample-generator; git clone -q https://github.com/rhasspy/piper-sample-generator; }
+PIPER_MODEL="piper-sample-generator/models/en_US-libritts_r-medium.pt"
+if [ ! -s "$PIPER_MODEL" ]; then
+    if [ -s models/en_US-libritts_r-medium.pt ]; then
+        mv models/en_US-libritts_r-medium.pt "$PIPER_MODEL"
+    else
+        wget -q --show-progress -O "$PIPER_MODEL" \
+            https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
+    fi
+fi
 
 if ! is_done positives; then
     log "Erzeuge $POS_SAMPLES Beispiele für '$WORD' (GPU)"
