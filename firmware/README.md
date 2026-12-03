@@ -27,7 +27,7 @@ Handy verbinden, die Einstellungsseite öffnet sich (sonst http://192.168.4.1):
 
 - WLAN und Passwort
 - Server: IP des Servers, z. B. `192.168.178.10` (Port 8080 ist Standard) oder `192.168.178.10:8081`.
-  Übers Internet die ganze Adresse, z. B. `wss://speaker.kulbarts.com/board` (verschlüsselt, Zertifikat wird geprüft).
+  Übers Internet die ganze Adresse, z. B. `wss://ida.kulbarts.com/api/v1/speaker/board` (verschlüsselt, Zertifikat wird geprüft).
 - Schlüssel: nur nötig, wenn der Server mit `BOARD_TOKEN` läuft (Betrieb übers Internet). Im Heimnetz leer lassen.
 - Raum: Name für dieses Board, z. B. `Küche`. Der Server legt den Raum beim ersten Verbinden an und erkennt das Board
   danach an seiner MAC. Umbenennen geht danach auf der Server-Website.

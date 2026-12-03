@@ -284,6 +284,12 @@ function showStatus(info) {
     info.server_ok ? `<span class="ok">Server verbunden</span>`
       : `<span class="${info.complete ? "warn" : "bad"}">Server nicht verbunden</span>`,
   ];
+  // Technische Angaben zur Fehlersuche (Firmware ab 0.3.7)
+  if (info.wifi && !info.server_ok && info.ram) {
+    const d = document.createElement("small");
+    d.textContent = `${info.server}: ${info.server_error || "verbindet noch …"} · RAM ${info.ram}/${info.ram_block}`;
+    parts.push(d.outerHTML);
+  }
   if (!info.complete) parts.push("Noch nicht eingerichtet.");
   $("cfgStatus").innerHTML = parts.join("<br>");
 }

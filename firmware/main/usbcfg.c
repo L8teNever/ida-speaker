@@ -7,6 +7,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
@@ -70,6 +71,9 @@ static void cmd_get(void)
         }
     }
     cJSON_AddBoolToObject(o, "server_ok", link_connected());
+    cJSON_AddStringToObject(o, "server_error", link_error());
+    cJSON_AddNumberToObject(o, "ram", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(o, "ram_block", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     reply(o);
     cJSON_Delete(o);
 }

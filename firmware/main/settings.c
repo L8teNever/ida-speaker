@@ -31,6 +31,10 @@ void settings_load(settings_t *s)
     if (h) {
         nvs_close(h);
     }
+    // Alte Adresse (bis 0.3.6): die Boards laufen jetzt über IDA
+    if (strcmp(s->server, "wss://speaker.kulbarts.com/board") == 0) {
+        snprintf(s->server, sizeof(s->server), "wss://ida.kulbarts.com/api/v1/speaker/board");
+    }
 }
 
 bool settings_save(const settings_t *s)

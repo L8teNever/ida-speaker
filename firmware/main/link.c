@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -27,6 +28,7 @@ static link_text_cb_t s_on_text;
 static link_pcm_cb_t s_on_pcm;
 static link_state_cb_t s_on_state;
 static volatile bool s_connected;
+static char s_error[128];
 static char s_hello[384];
 static char s_text[TEXT_MAX];
 static size_t s_text_len;
@@ -42,6 +44,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
         // hello muss sofort kommen, sonst trennt der Server nach 5 s
         esp_websocket_client_send_text(s_ws, s_hello, strlen(s_hello), pdMS_TO_TICKS(1000));
         s_connected = true;
+        s_error[0] = 0;
         if (s_on_state) {
             s_on_state(true);
         }
@@ -54,6 +57,13 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
         }
         s_connected = false;
         s_text_len = 0;
+        if (id == WEBSOCKET_EVENT_ERROR && ev) {
+            const esp_websocket_error_codes_t *e = &ev->error_handle;
+            snprintf(s_error, sizeof(s_error), "Typ %d, HTTP %d, TLS %s/-0x%x, Zertifikat 0x%x, errno %d", (int)e->error_type,
+                     e->esp_ws_handshake_status_code, esp_err_to_name(e->esp_tls_last_esp_err),
+                     (unsigned)abs(e->esp_tls_stack_err), (unsigned)e->esp_tls_cert_verify_flags,
+                     e->esp_transport_sock_errno);
+        }
         if (s_on_state) {
             s_on_state(false);
         }
@@ -178,13 +188,25 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
     assert(s_tx_lock && s_tx);
     s_ws = esp_websocket_client_init(&cfg);
     esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, on_event, NULL);
-    xTaskCreatePinnedToCore(tx_task, "link_tx", 8192, NULL, 7, NULL, 0);
-    esp_websocket_client_start(s_ws);
+    // Erst der Client: sein Stack und der TLS-Aufbau brauchen internes RAM, das neben Wake-Word und WLAN knapp ist.
+    // Der Sende-Task kommt deshalb komplett ins PSRAM.
+    if (esp_websocket_client_start(s_ws) != ESP_OK) {
+        snprintf(s_error, sizeof(s_error), "Verbindungs-Task startet nicht (internes RAM voll)");
+        ESP_LOGE(TAG, "%s", s_error);
+    }
+    if (xTaskCreatePinnedToCoreWithCaps(tx_task, "link_tx", 8192, NULL, 7, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+        ESP_LOGE(TAG, "Sende-Task startet nicht");
+    }
 }
 
 bool link_connected(void)
 {
     return s_connected && esp_websocket_client_is_connected(s_ws);
+}
+
+const char *link_error(void)
+{
+    return s_error;
 }
 
 void link_send_json(const char *json)
