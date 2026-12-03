@@ -93,12 +93,15 @@ if ! is_done venv_train; then
     uv venv -q --clear --python 3.10 venv-train
     uvi "$W/venv-train" \
         "git+https://github.com/whatsnowplaying/audio-metadata@d4ebb238e6a401bb1a5aaaac60c9e2b3cb30929f" \
-        -e ./microWakeWord "tensorflow[and-cuda]" "datasets[audio]<4" scipy tqdm pyyaml
+        -e ./microWakeWord "tensorflow[and-cuda]" "datasets[audio]<4" scipy tqdm pyyaml tensorboard
     done_mark venv_train
 fi
 
 PY_PIPER="$W/venv-piper/bin/python"
 PY_TRAIN="$W/venv-train/bin/python"
+
+# microWakeWord schreibt Trainingskurven per tf.summary, das braucht TensorBoard
+"$PY_TRAIN" -c "import tensorboard" 2>/dev/null || uvi "$W/venv-train" tensorboard
 
 log "Prüfe, ob TensorFlow die GPU sieht"
 "$PY_TRAIN" -c "import tensorflow as tf, sys; g=tf.config.list_physical_devices('GPU'); print(g); sys.exit(0 if g else 1)" \
