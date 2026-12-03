@@ -17,6 +17,8 @@ typedef enum {
 net_problem_t net_problem(void);
 // Empfangsstärke in dBm (0 = nicht verbunden)
 int net_rssi(void);
+// WLAN-Verbindung neu anstoßen (Wächter in main.c, wenn sie lange hängt)
+void net_kick(void);
 
 // Startet den Hotspot "IDA-Board-XXXX" mit Einstellungsseite (http://192.168.4.1).
 // Kehrt nicht zurück: nach dem Speichern oder nach 10 Minuten startet das Board neu.

@@ -92,6 +92,9 @@ bool net_connect(const settings_t *s, int timeout_ms)
     memcpy(wc.sta.password, s->password, strnlen(s->password, sizeof(wc.sta.password)));
     wc.sta.threshold.authmode = s->password[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
+    // Alle Kanäle absuchen und den stärksten Zugangspunkt nehmen (Repeater/Mesh), nicht den ersten gefundenen
+    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -105,6 +108,13 @@ bool net_connect(const settings_t *s, int timeout_ms)
 bool net_connected(void)
 {
     return s_events && (xEventGroupGetBits(s_events) & BIT_CONNECTED);
+}
+
+void net_kick(void)
+{
+    ESP_LOGW(TAG, "WLAN hängt, neu anstoßen");
+    esp_wifi_disconnect(); // löst DISCONNECTED aus, der Handler verbindet wieder
+    esp_wifi_connect();
 }
 
 int net_rssi(void)

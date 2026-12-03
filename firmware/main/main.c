@@ -28,6 +28,8 @@ static const char *TAG = "ida";
 #define SETUP_PRESS_MS 8000     // Mitte sehr lang: Setup-Hotspot
 #define FIRST_WIFI_WAIT_MS 120000 // neue Einstellungen, WLAN klappt nicht: zurück ins Setup
 #define LED_LEVEL 40
+#define WIFI_KICK_MS 45000       // so lange ohne WLAN: Verbindung neu anstoßen
+#define OFFLINE_RESTART_MS 180000 // so lange ohne Server: Board neu starten (letzte Rettung, alles kommt vom Server)
 
 typedef enum { ST_IDLE, ST_MUTED, ST_CONNECTING, ST_LISTENING, ST_TALKING } server_state_t;
 
@@ -364,7 +366,22 @@ void app_main(void)
     link_start(&s, audio_in_wake_name(), on_text, player_push, on_link);
 
     int tick = 0;
+    int64_t online_at = now_ms(), wifi_at = now_ms();
     for (;;) {
+        // Wächter: Verbindung hängt fest (schwaches WLAN, Internet weg) → erst WLAN anstoßen, dann neu starten
+        int64_t t = now_ms();
+        if (net_connected()) {
+            wifi_at = t;
+        } else if (t - wifi_at > WIFI_KICK_MS) {
+            net_kick();
+            wifi_at = t;
+        }
+        if (link_connected()) {
+            online_at = t;
+        } else if (t - online_at > OFFLINE_RESTART_MS) {
+            ESP_LOGW(TAG, "seit %d s ohne Server, Neustart", OFFLINE_RESTART_MS / 1000);
+            esp_restart();
+        }
         // Mikrofon offen, solange der Server ein Gespräch führt oder kurz nach dem eigenen Wake-Word
         bool stream = link_connected() && !s_muted && (server_active() || now_ms() < s_local_wake_until);
         audio_in_set_streaming(stream);

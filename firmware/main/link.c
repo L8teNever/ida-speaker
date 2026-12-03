@@ -219,7 +219,7 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
         .task_stack = 6144,
         .task_prio = 8,
         .reconnect_timeout_ms = 2000,
-        .network_timeout_ms = 5000,
+        .network_timeout_ms = 10000, // TLS-Aufbau bei schwachem WLAN braucht oft länger als 5 s
         .ping_interval_sec = 10,
         .pingpong_timeout_sec = 25,
         .crt_bundle_attach = esp_crt_bundle_attach, // für wss:// (z. B. über Cloudflare)

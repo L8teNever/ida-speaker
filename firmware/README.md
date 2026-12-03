@@ -70,6 +70,10 @@ Fehler (blinkend):
 | gelb, zweimal kurz | Server lässt das Board nicht rein (Adresse oder Schlüssel falsch) |
 | weiß, langsam | Board-Speicher voll, Verbindung startet nicht |
 
+Das Board gibt nie auf: Bricht WLAN oder Server weg, verbindet es alle paar Sekunden neu. Hängt das WLAN länger als
+45 s, stößt es die Verbindung neu an. Ist es 3 Minuten ohne Server, startet es neu (Lautstärke, Stumm und Timer kommen
+danach wieder vom Server). Bei mehreren Zugangspunkten (Repeater, Mesh) nimmt es den stärksten.
+
 ## Wake-Word
 
 Standard ist **„Computer“** (fertiges WakeNet-Modell von Espressif). Andere fertige Wörter (z. B. „Jarvis“, „Alexa“, „Hi ESP“,
