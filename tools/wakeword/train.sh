@@ -155,8 +155,16 @@ gen() { # gen <text> <anzahl> <zielordner> [en|de]
     fi
     tmp="$W/tmp_gen"
     rm -rf "$tmp"
-    PYTHONPATH="$W/piper-sample-generator" "$PY_PIPER" -m piper_sample_generator "$text" --model "$model" \
-        --max-samples "$n" --batch-size 50 --max-speakers "$speakers" --output-dir "$tmp"
+    # Bei vollem GPU-Speicher (das deutsche Modell braucht mehr) mit kleineren Paketen nochmal
+    local bs
+    for bs in 50 16; do
+        rm -rf "$tmp"
+        PYTHONPATH="$W/piper-sample-generator" PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+            "$PY_PIPER" -m piper_sample_generator "$text" --model "$model" \
+            --max-samples "$n" --batch-size "$bs" --max-speakers "$speakers" --output-dir "$tmp" && break
+        [ "$bs" = 16 ] && die "Sprachbeispiele für '$text' liessen sich nicht erzeugen"
+        log "Erzeugung fehlgeschlagen, versuche mit kleineren Paketen"
+    done
     local tag
     tag="${lang}_$(echo "$text" | tr -c 'a-zA-Z0-9' '_')"
     mkdir -p "$out"
