@@ -11,6 +11,7 @@ let serialApi = null; // navigator.serial oder Polyfill
 let transport = null;
 let loader = null;
 let flashArgs = null;
+let flashing = false;
 
 function log(text) {
   logEl.textContent += text + "\n";
@@ -70,7 +71,9 @@ async function loadFirmwareInfo() {
 async function connect() {
   const chipEl = $("chip").firstElementChild;
   $("connect").disabled = true;
+  flashing = true; // kein Auto-Verbinden für Einstellungen, solange installiert wird
   try {
+    await closeCfg();
     if (transport) {
       await transport.disconnect().catch(() => {});
     }
@@ -101,6 +104,7 @@ async function connect() {
     }
   } finally {
     $("connect").disabled = false;
+    if (!transport) flashing = false;
   }
 }
 
@@ -157,6 +161,8 @@ async function flash() {
     setStatus(result, "Fertig! Falls das Board nicht von selbst neu startet: RESET drücken." +
       (eraseAll ? " Danach leuchtet es lila – jetzt einrichten." : ""), "ok");
     $("chip").firstElementChild.textContent = "";
+    // nach dem Neustart direkt die Einstellungen öffnen (falls das Anstecken-Ereignis nicht kommt)
+    setTimeout(autoConnect, 4000);
   } catch (e) {
     log("Fehler: " + (e && e.message ? e.message : e));
     setStatus(result, "Installation fehlgeschlagen: " + (e && e.message ? e.message : e) +
@@ -164,6 +170,7 @@ async function flash() {
   } finally {
     $("connect").disabled = false;
     $("flash").disabled = !transport || !flashArgs;
+    flashing = false; // Board startet neu: das Wieder-Anstecken öffnet die Einstellungen von selbst
   }
 }
 
@@ -177,6 +184,7 @@ let cfgPort = null;
 let cfgReader = null;
 let cfgWaiters = [];
 let cfgBoard = null;
+let cfgBusy = false;
 
 async function loadDefaults() {
   try {
@@ -304,47 +312,121 @@ async function openCfgPort() {
   return port;
 }
 
-async function cfgConnect() {
+// Einstellungen öffnen. auto: ohne Klick (Board angesteckt oder schon freigegeben), nur mit erlaubtem Port.
+async function cfgConnect(opts = {}) {
   const st = $("cfgStatus");
   const res = $("cfgResult");
+  if (cfgBusy) return;
+  cfgBusy = true;
   setStatus(res, "");
   $("cfgConnect").disabled = true;
   try {
     // Läuft noch die Installations-Verbindung, hängt das Board im Flash-Modus: freigeben und neu starten
-    if (transport) {
+    if (transport && !opts.auto) {
       try { await loader.after("hard_reset"); } catch (e) {}
       await transport.disconnect().catch(() => {});
       transport = null;
+      flashing = false;
       $("flash").disabled = true;
       $("chip").firstElementChild.textContent = "";
       await new Promise((r) => setTimeout(r, 1500));
     }
     await closeCfg();
     st.textContent = "Verbinde …";
-    try {
-      cfgPort = await openCfgPort();
-    } catch (e) {
-      if (e && e.name === "NotFoundError") throw new Error("Kein Board gewählt");
-      // alter Port nach Neustart ungültig: neu auswählen lassen
-      cfgPort = await serialApi.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
-      await cfgPort.open({ baudRate: 115200 });
+    if (opts.port) {
+      await opts.port.open({ baudRate: 115200 });
+      cfgPort = opts.port;
+    } else {
+      try {
+        cfgPort = await openCfgPort();
+      } catch (e) {
+        if (e && e.name === "NotFoundError") throw new Error("Kein Board gewählt");
+        // alter Port nach Neustart ungültig: neu auswählen lassen
+        cfgPort = await serialApi.requestPort({ filters: [{ usbVendorId: ESPRESSIF_VID }] });
+        await cfgPort.open({ baudRate: 115200 });
+      }
     }
     readLoop(cfgPort);
     st.textContent = "Frage das Board …";
     cfgBoard = await askInfo();
     showStatus(cfgBoard);
     fillForm(cfgBoard);
+    $("cfgAuto").firstElementChild.textContent = "";
+    showCfgFirst();
     if (!cfgBoard.wifi) scanNets();
+    watchStatus();
   } catch (e) {
     log("Einstellungen: " + (e && e.message ? e.message : e));
     st.textContent = "";
-    setStatus(res, (e && e.message === "Kein Board gewählt") ? "Kein Board gewählt."
-      : "Keine Antwort vom Board. Kurz RESET drücken (oder neu anstecken) und nochmal. " +
-        "Hat das Board noch eine alte Firmware, erst oben installieren.", "bad");
+    if (opts.auto) {
+      // Ohne Klick gestartet: leise bleiben, nur Hinweis
+      $("cfgAuto").firstElementChild.textContent = "Board gefunden, antwortet aber nicht. Neue Firmware oben " +
+        "installieren oder kurz RESET drücken.";
+    } else {
+      setStatus(res, (e && e.message === "Kein Board gewählt") ? "Kein Board gewählt."
+        : "Keine Antwort vom Board. Kurz RESET drücken (oder neu anstecken) und nochmal. " +
+          "Hat das Board noch eine alte Firmware, erst oben installieren.", "bad");
+    }
     await closeCfg();
   } finally {
     $("cfgConnect").disabled = false;
+    cfgBusy = false;
   }
+}
+
+// Einstellungen nach oben holen, sobald ein Board antwortet
+function showCfgFirst() {
+  const card = $("cfgCard");
+  const first = document.querySelector("main .card");
+  if (first !== card) first.parentNode.insertBefore(card, first);
+  card.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// Nach dem Neustart verbindet sich das Board erst: Status noch eine Weile nachfragen (nur Anzeige, Formular bleibt)
+let watchTimer = null;
+function watchStatus() {
+  clearTimeout(watchTimer);
+  let rounds = 0;
+  const tick = async () => {
+    if (!cfgPort || !cfgBoard || !cfgBoard.complete || (cfgBoard.wifi && cfgBoard.server_ok) || ++rounds > 15) return;
+    try {
+      const p = waitFor(["info"], 2500);
+      await send({ cmd: "get" });
+      cfgBoard = await p;
+      showStatus(cfgBoard);
+    } catch (e) {}
+    watchTimer = setTimeout(tick, 3000);
+  };
+  watchTimer = setTimeout(tick, 3000);
+}
+
+// Ohne Klick verbinden, wenn das Board schon einmal freigegeben wurde (der Browser verlangt das erste Mal einen Klick)
+async function autoConnect() {
+  if (!serialApi || flashing || transport || cfgPort || cfgBusy) return;
+  let ports = [];
+  try { ports = (await serialApi.getPorts()) || []; } catch (e) {}
+  const port = ports.find((p) => !p.getInfo || p.getInfo().usbVendorId === ESPRESSIF_VID);
+  if (!port) {
+    $("cfgAuto").firstElementChild.textContent = "Board anstecken. Beim ersten Mal einmal „Einstellungen vom Board lesen“ " +
+      "antippen und das Board freigeben – danach öffnen sich die Einstellungen beim Anstecken von selbst.";
+    return;
+  }
+  await cfgConnect({ auto: true, port });
+}
+
+function watchUsb() {
+  const target = "serial" in navigator ? navigator.serial : navigator.usb;
+  if (!target || !target.addEventListener) return;
+  target.addEventListener("connect", () => {
+    // kurz warten, bis die Firmware hochgefahren ist
+    setTimeout(autoConnect, 1500);
+  });
+  target.addEventListener("disconnect", async () => {
+    if (!cfgPort) return;
+    await closeCfg();
+    clearTimeout(watchTimer);
+    $("cfgStatus").textContent = "Board abgesteckt oder startet neu …";
+  });
 }
 
 async function scanNets() {
@@ -401,8 +483,8 @@ async function cfgSave(ev) {
     const r = await p;
     if (!r.ok) throw new Error(r.error || "Speichern fehlgeschlagen");
     localStorage.setItem(STORE, JSON.stringify({ ssid: msg.ssid, server: msg.server, room: msg.room }));
-    setStatus(res, "Gespeichert. Das Board startet neu und verbindet sich. In etwa 20 Sekunden mit " +
-      "„Einstellungen vom Board lesen“ den Status prüfen.", "ok");
+    setStatus(res, "Gespeichert. Das Board startet neu und verbindet sich – der Status erscheint gleich " +
+      "hier von selbst.", "ok");
     $("cfgForm").hidden = true;
     $("cfgStatus").textContent = "";
     await closeCfg();
@@ -417,10 +499,11 @@ if (checkBrowser()) {
   $("connect").disabled = false;
   $("cfgConnect").disabled = false;
 }
-$("cfgConnect").addEventListener("click", cfgConnect);
+$("cfgConnect").addEventListener("click", () => cfgConnect());
 $("scan").addEventListener("click", scanNets);
 $("cfgForm").addEventListener("submit", cfgSave);
-loadDefaults();
+// Vorgaben laden, dann ein schon freigegebenes, angestecktes Board direkt öffnen
+loadDefaults().then(() => { if (serialApi) { watchUsb(); autoConnect(); } });
 $("connect").addEventListener("click", connect);
 $("flash").addEventListener("click", flash);
 loadFirmwareInfo();
