@@ -60,10 +60,20 @@ bool wake_detect(const afe_fetch_result_t *res)
     return res->wakeup_state == WAKENET_DETECTED;
 }
 
-void wake_set_level(int level)
+#define MUSIC_BOOST 3 // so viele Stufen empfindlicher, solange Musik läuft
+
+static int s_level;
+static bool s_music;
+
+static void apply_level(void)
 {
     if (!s_afe || !s_data) {
         return;
+    }
+    int level = s_level;
+    if (s_music) {
+        // Standard des Modells entspricht etwa Stufe 2 (Schwelle ~0,77)
+        level = (level <= 0 ? 2 : level) + MUSIC_BOOST;
     }
     if (level <= 0) {
         s_afe->reset_wakenet_threshold(s_data, 1);
@@ -71,8 +81,20 @@ void wake_set_level(int level)
     } else {
         float t = 0.85f - 0.04f * (level > 10 ? 10 : level);
         s_afe->set_wakenet_threshold(s_data, 1, t);
-        ESP_LOGI(TAG, "Empfindlichkeit %d (Schwelle %.2f)", level, t);
+        ESP_LOGI(TAG, "Empfindlichkeit %d%s (Schwelle %.2f)", level, s_music ? " mit Musik" : "", t);
     }
+}
+
+void wake_set_level(int level)
+{
+    s_level = level;
+    apply_level();
+}
+
+void wake_set_music(bool on)
+{
+    s_music = on;
+    apply_level();
 }
 
 void wake_pause(void)

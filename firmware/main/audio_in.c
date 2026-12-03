@@ -13,6 +13,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "model_path.h"
+#include "player.h"
 #include "wake.h"
 
 static const char *TAG = "audio_in";
@@ -76,6 +77,7 @@ static void feed_task(void *arg)
 static void fetch_task(void *arg)
 {
     bool paused = false;
+    bool music = false;
     for (;;) {
         afe_fetch_result_t *res = s_afe->fetch(s_data);
         if (!res || res->ret_value == ESP_FAIL) {
@@ -90,6 +92,12 @@ static void fetch_task(void *arg)
                 wake_resume();
             }
             paused = want_pause;
+        }
+        // Läuft Musik, ist die Stimme trotz Echo-Filter schwächer: Wake-Word dann empfindlicher
+        bool playing = player_active();
+        if (playing != music) {
+            wake_set_music(playing);
+            music = playing;
         }
         {
             const int16_t *d = res->data;
@@ -128,11 +136,15 @@ bool audio_in_start(audio_wake_cb_t on_wake, audio_pcm_cb_t on_pcm)
         return false;
     }
     cfg->aec_init = true;  // Echo-Filter: Referenzkanal "R" ist der Lautsprecher-Ausgang
+    // AGGR (Standard) dämpft bei laufender Musik vermutlich auch die Stimme: gemessen lag der Ausgang mit Musik
+    // unter dem Wert in Stille. NORMAL dämpft weniger nach, das Echo nimmt der lineare Filter trotzdem raus.
+    cfg->aec_nlp_level = AEC_NLP_LEVEL_NORMAL;
     cfg->se_init = true;   // zwei Mikrofone bündeln
     cfg->ns_init = true;   // Rauschen dämpfen (hilft auch dem Server)
     cfg->vad_init = false; // Sprachende erkennt der Server
     cfg->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
     wake_configure(cfg, models);
+    ESP_LOGI(TAG, "AEC: mode %d, Filterlänge %d, NLP %d", cfg->aec_mode, cfg->aec_filter_length, cfg->aec_nlp_level);
     s_afe = esp_afe_handle_from_config(cfg);
     s_data = s_afe->create_from_config(cfg);
     afe_config_free(cfg);
