@@ -63,6 +63,8 @@ pub struct Info {
     pub texts: VecDeque<(String, String)>,
     pub last_result: String,
     pub last_call_at: u64,
+    /// Letzte Pegel-Meldung des Boards (Mikrofon-Kanäle, Wake-Word), zur Fehlersuche.
+    pub stats: serde_json::Value,
 }
 
 pub struct Room {

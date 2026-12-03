@@ -5,6 +5,7 @@
 //!   `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft (für den Betrieb übers Internet).
 //! - `{"type":"wake"}` – Wake-Word erkannt, danach Mikrofon-Audio schicken
 //! - `{"type":"button","action":"mute"|"unmute"|"stop"|"volume_up"|"volume_down"}`
+//! - `{"type":"stats","format":"RMNM","rms":[…],"peak":[…],"out_rms":…,"wakes":…}` – Pegel alle 5 s (Fehlersuche)
 //!
 //! Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, am besten 20-ms-Blöcke.
 //! Das Board schickt Mikrofon-Audio, solange der Zustand `connecting`, `listening` oder `talking` ist.
@@ -156,6 +157,12 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             let _ = room.cmd.send(Cmd::Start {
                 source: "Wake-Word".into(),
             });
+        }
+        // Pegel der Mikrofon-Kanäle (alle paar Sekunden), nur zur Fehlersuche: in /api/state zu sehen
+        "stats" => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+                room.info.lock().unwrap().stats = v;
+            }
         }
         "button" => match m.action.as_str() {
             "mute" => set_muted(room, true),

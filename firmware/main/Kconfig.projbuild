@@ -33,8 +33,8 @@ menu "IDA Board"
     endchoice
 
     config IDA_WAKE_DET_MODE
-        int "WakeNet-Empfindlichkeit (0 = vorsichtig, 1 = normal, 2 = empfindlich)"
-        range 0 2
+        int "WakeNet-Empfindlichkeit (0 = normal, 1 = empfindlich)"
+        range 0 1
         default 1
         depends on IDA_WAKE_WAKENET
 

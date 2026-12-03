@@ -55,6 +55,7 @@ fn room_json(r: &Room) -> Value {
         "ringing": r.ringing.load(Ordering::Relaxed),
         "last_result": i.last_result,
         "last_call_at": i.last_call_at,
+        "stats": i.stats,
         "texts": i.texts.iter().map(|(w, t)| json!({ "who": w, "text": t })).collect::<Vec<_>>(),
         "logs": i.logs.iter().rev().take(40).collect::<Vec<_>>(),
         "timers": r.timer_list().iter().map(|t| json!({ "id": t.id, "label": t.label, "due": t.due, "alarm": t.alarm })).collect::<Vec<_>>(),

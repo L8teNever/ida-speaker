@@ -45,6 +45,7 @@ Vom Board (Text/JSON):
 - `hello` { id, name?, version?, wake?, token? }: immer die erste Nachricht. `id` ist die MAC o. Ä.; `name` wird zum Raumnamen, wenn der Raum neu ist; `wake` ist das Wake-Word des Boards (nur zur Info); `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft.
 - `wake`: Wake-Word erkannt.
 - `button` { action }: `mute`, `unmute`, `stop`, `volume_up`, `volume_down`.
+- `stats` { format, rms[], peak[], out_rms, wakes, streaming }: alle 5 s die Pegel der Mikrofon-Kanäle (roh und gefiltert), nur zur Fehlersuche. Der Server zeigt die letzte Meldung in `/api/state` unter `stats`.
 
 Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, 20-ms-Blöcke.
 Das Board streamt, solange der Zustand `connecting`, `listening` oder `talking` ist (auch wenn das Gespräch

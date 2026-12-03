@@ -335,6 +335,11 @@ void app_main(void)
             buttons_poll(); // alle 40 ms (I2C)
         }
         leds_update();
+        if (tick % 250 == 0 && link_connected()) { // alle 5 s: Pegel an den Server (Fehlersuche Mikrofon)
+            char stats[256];
+            audio_in_stats_json(stats, sizeof(stats));
+            link_send_json(stats);
+        }
         tick++;
         vTaskDelay(pdMS_TO_TICKS(20));
     }

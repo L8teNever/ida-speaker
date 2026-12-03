@@ -1,5 +1,9 @@
 #include "audio_in.h"
 
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
 #include "board.h"
 #include "esp_afe_config.h"
 #include "esp_afe_sr_models.h"
@@ -19,15 +23,48 @@ static audio_pcm_cb_t s_on_pcm;
 static volatile bool s_streaming;
 static volatile bool s_wake_enabled = true;
 
+// Pegel-Messung (nur Summen, ausgewertet in audio_in_stats_json)
+#define STATS_MAX_CH 8
+static portMUX_TYPE s_stats_lock = portMUX_INITIALIZER_UNLOCKED;
+static double s_raw_sq[STATS_MAX_CH];
+static int16_t s_raw_peak[STATS_MAX_CH];
+static uint32_t s_raw_n;
+static double s_out_sq;
+static uint32_t s_out_n;
+static uint32_t s_wakes;
+static int s_nch;
+
 static void feed_task(void *arg)
 {
     int chunk = s_afe->get_feed_chunksize(s_data);
     int nch = s_afe->get_feed_channel_num(s_data);
+    s_nch = nch;
     size_t bytes = chunk * nch * sizeof(int16_t);
     int16_t *buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
     assert(buf);
     for (;;) {
         if (board_mic_read(buf, bytes) == ESP_OK) {
+            double sq[STATS_MAX_CH] = {0};
+            int16_t pk[STATS_MAX_CH] = {0};
+            for (int i = 0; i < chunk; i++) {
+                for (int c = 0; c < nch && c < STATS_MAX_CH; c++) {
+                    int16_t v = buf[i * nch + c];
+                    sq[c] += (double)v * v;
+                    int16_t a = v < 0 ? (v == INT16_MIN ? INT16_MAX : -v) : v;
+                    if (a > pk[c]) {
+                        pk[c] = a;
+                    }
+                }
+            }
+            taskENTER_CRITICAL(&s_stats_lock);
+            for (int c = 0; c < nch && c < STATS_MAX_CH; c++) {
+                s_raw_sq[c] += sq[c];
+                if (pk[c] > s_raw_peak[c]) {
+                    s_raw_peak[c] = pk[c];
+                }
+            }
+            s_raw_n += chunk;
+            taskEXIT_CRITICAL(&s_stats_lock);
             s_afe->feed(s_data, buf);
         } else {
             vTaskDelay(pdMS_TO_TICKS(10));
@@ -53,12 +90,25 @@ static void fetch_task(void *arg)
             }
             paused = want_pause;
         }
+        {
+            const int16_t *d = res->data;
+            int n = res->data_size / sizeof(int16_t);
+            double sq = 0;
+            for (int i = 0; i < n; i++) {
+                sq += (double)d[i] * d[i];
+            }
+            taskENTER_CRITICAL(&s_stats_lock);
+            s_out_sq += sq;
+            s_out_n += n;
+            taskEXIT_CRITICAL(&s_stats_lock);
+        }
         if (s_streaming) {
             if (s_on_pcm) {
                 s_on_pcm(res->data, res->data_size / sizeof(int16_t));
             }
         } else if (!paused && wake_detect(res)) {
             ESP_LOGI(TAG, "Wake-Word erkannt (%s)", wake_name());
+            s_wakes++;
             if (s_on_wake) {
                 s_on_wake();
             }
@@ -108,4 +158,39 @@ void audio_in_set_wake_enabled(bool on)
 const char *audio_in_wake_name(void)
 {
     return wake_name();
+}
+
+void audio_in_stats_json(char *out, size_t len)
+{
+    double sq[STATS_MAX_CH];
+    int16_t pk[STATS_MAX_CH];
+    uint32_t n, on;
+    double osq;
+    taskENTER_CRITICAL(&s_stats_lock);
+    memcpy(sq, s_raw_sq, sizeof(sq));
+    memcpy(pk, s_raw_peak, sizeof(pk));
+    n = s_raw_n;
+    osq = s_out_sq;
+    on = s_out_n;
+    memset(s_raw_sq, 0, sizeof(s_raw_sq));
+    memset(s_raw_peak, 0, sizeof(s_raw_peak));
+    s_raw_n = 0;
+    s_out_sq = 0;
+    s_out_n = 0;
+    taskEXIT_CRITICAL(&s_stats_lock);
+    int o = snprintf(out, len, "{\"type\":\"stats\",\"format\":\"%s\",\"wakes\":%lu,\"rms\":[", BOARD_MIC_FORMAT,
+                     (unsigned long)s_wakes);
+    for (int c = 0; c < s_nch && c < STATS_MAX_CH && o < (int)len; c++) {
+        o += snprintf(out + o, len - o, "%s%d", c ? "," : "", n ? (int)sqrt(sq[c] / n) : 0);
+    }
+    if (o < (int)len) {
+        o += snprintf(out + o, len - o, "],\"peak\":[");
+    }
+    for (int c = 0; c < s_nch && c < STATS_MAX_CH && o < (int)len; c++) {
+        o += snprintf(out + o, len - o, "%s%d", c ? "," : "", pk[c]);
+    }
+    if (o < (int)len) {
+        snprintf(out + o, len - o, "],\"out_rms\":%d,\"streaming\":%s}", on ? (int)sqrt(osq / on) : 0,
+                 s_streaming ? "true" : "false");
+    }
 }
