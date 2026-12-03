@@ -38,6 +38,13 @@ if [ -z "${LUCY_INNER:-}" ]; then
     mkdir -p "$W/.done"
     FREE_GB=$(df -BG --output=avail "$W" | tail -1 | tr -dc '0-9')
     [ "$FREE_GB" -ge 30 ] || die "Nur ${FREE_GB} GB frei in $W, gebraucht werden ca. 30 GB."
+    # Unter WSL liegt Ubuntu in einer Datei auf C:. Ist C: voll, wird Linux plötzlich schreibgeschützt.
+    if grep -qi microsoft /proc/version 2>/dev/null && [ -d /mnt/c ]; then
+        WIN_GB=$(df -BG --output=avail /mnt/c | tail -1 | tr -dc '0-9')
+        [ "$WIN_GB" -ge 40 ] || die "Auf Windows-Laufwerk C: sind nur ${WIN_GB} GB frei, gebraucht werden ca. 40 GB."
+    fi
+    touch "$W/.schreibtest" 2>/dev/null && rm -f "$W/.schreibtest" || \
+        die "Linux-Dateisystem ist schreibgeschützt. In PowerShell 'wsl --shutdown' ausführen und neu starten (oft ist C: voll)."
 
     log "Installiere System-Pakete (sudo-Passwort von Ubuntu)"
     sudo apt-get update -qq
