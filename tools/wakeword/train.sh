@@ -111,6 +111,12 @@ uvi() {
     VIRTUAL_ENV="$venv" uv pip install --refresh "$@"
 }
 
+# Download erst in eine .part-Datei, fertig dann umbenennen: so gilt ein abgebrochener Download nie als
+# fertig. Hängt die Verbindung, bricht wget nach 60 s ab und setzt fort (bis zu 20 Versuche).
+dl() { # dl <ziel> <url>
+    wget --progress=dot:giga --timeout=60 --tries=20 --waitretry=5 -c -O "$1.part" "$2" && mv -f "$1.part" "$1"
+}
+
 # --- Umgebungen: zwei getrennte venvs, damit torch und TensorFlow sich nicht die CUDA-Pakete zerschiessen
 if ! is_done venv_piper; then
     log "Python-Umgebung für Piper (Sprachbeispiele)"
@@ -166,13 +172,15 @@ if [ ! -s "$PIPER_MODEL" ]; then
     if [ -s models/en_US-libritts_r-medium.pt ]; then
         mv models/en_US-libritts_r-medium.pt "$PIPER_MODEL"
     else
-        wget -q --show-progress -O "$PIPER_MODEL" \
+        dl "$PIPER_MODEL" \
             https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
     fi
 fi
 PIPER_MODEL_DE="piper-sample-generator/models/de_DE-mls-medium.pt"
+# Reste eines abgebrochenen Downloads (älterer Skriptstand) sind kleiner als 150 MB: weg damit
+if [ -f "$PIPER_MODEL_DE" ] && [ "$(stat -c %s "$PIPER_MODEL_DE")" -lt 150000000 ]; then rm -f "$PIPER_MODEL_DE"; fi
 if [ -n "$NACHT" ] && [ ! -s "$PIPER_MODEL_DE" ]; then
-    wget -q --show-progress -O "$PIPER_MODEL_DE" \
+    dl "$PIPER_MODEL_DE" \
         https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/de_DE-mls-medium.pt
 fi
 
@@ -282,7 +290,7 @@ if ! is_done audioset; then
     log "Lade Hintergrund-Geräusche (AudioSet)"
     mkdir -p audioset/raw
     for part in 00 01 02; do
-        [ -s "audioset/$part.parquet" ] || wget -q --show-progress -O "audioset/$part.parquet" \
+        [ -s "audioset/$part.parquet" ] || dl "audioset/$part.parquet" \
             "https://huggingface.co/datasets/agkphysics/AudioSet/resolve/main/data/bal_train/$part.parquet"
     done
     # Audio liegt als Bytes in den Parquet-Dateien; rausschreiben, dann mit ffmpeg auf 16 kHz
@@ -306,7 +314,7 @@ fi
 if ! is_done fma; then
     log "Lade Musik (Free Music Archive)"
     mkdir -p fma
-    [ -s fma/fma_xs.zip ] || wget -q --show-progress -O fma/fma_xs.zip \
+    [ -s fma/fma_xs.zip ] || dl fma/fma_xs.zip \
         https://huggingface.co/datasets/mchl914/fma_xsmall/resolve/main/fma_xs.zip
     unzip -q -o fma/fma_xs.zip -d fma
     to16k fma fma_16k '*.mp3'
@@ -317,7 +325,7 @@ if ! is_done negative_sets; then
     log "Lade fertige Negativ-Daten (Sprache, Partygeräusche, Stille) – dauert"
     mkdir -p negative_datasets
     for f in dinner_party dinner_party_eval no_speech speech; do
-        [ -s "negative_datasets/$f.zip" ] || wget -q --show-progress -O "negative_datasets/$f.zip" \
+        [ -s "negative_datasets/$f.zip" ] || dl "negative_datasets/$f.zip" \
             "https://huggingface.co/datasets/kahrendt/microwakeword/resolve/main/$f.zip"
         unzip -q -o "negative_datasets/$f.zip" -d negative_datasets
         rm -f "negative_datasets/$f.zip"
