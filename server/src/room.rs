@@ -125,8 +125,8 @@ pub struct Hub {
     /// Optionaler Schlüssel für Boards (`BOARD_TOKEN`). Leer = kein Schlüssel (Heimnetz).
     /// Nötig, wenn der Server übers Internet erreichbar ist.
     pub board_token: Mutex<String>,
-    /// Spotify-Konto des Servers (eins für alle Räume).
-    pub spotify: crate::spotify::Account,
+    /// Ist Spotify in IDA angemeldet? (letzte Auskunft pro Raum)
+    pub spotify: crate::spotify::Logins,
 }
 
 pub fn now_s() -> u64 {
@@ -153,7 +153,7 @@ impl Hub {
     pub fn load(dir: PathBuf) -> Arc<Self> {
         let hub = Arc::new(Self {
             settings: Mutex::new(Settings::load(&dir)),
-            spotify: crate::spotify::Account::new(&dir),
+            spotify: Default::default(),
             dir,
             rooms: Mutex::new(BTreeMap::new()),
             next_timer_id: AtomicU64::new(1),
@@ -211,7 +211,6 @@ impl Hub {
         self.rooms.lock().unwrap().insert(cfg.id, room.clone());
         tokio::spawn(crate::call::run(self.clone(), room.clone(), cmd_rx));
         tokio::spawn(crate::mixer::run(room.clone()));
-        tokio::spawn(crate::spotify::run(self.clone(), room.clone()));
         room
     }
 

@@ -16,6 +16,5 @@ docker compose up -d        # Port 8080: /board für die Boards, /api/… für I
 
 Protokoll und Plan: [`../docs/ESP32-BOARD.md`](../docs/ESP32-BOARD.md). Tests: `cargo test` (simuliertes Board gegen gespieltes IDA).
 Firmware für die Boards: [`../firmware/`](../firmware/README.md).
-Spotify (librespot): eingebaut, aber ohne Anmeldung aus. librespot bekommt seit 2026 von Spotify keine Audio-Schlüssel
-mehr (siehe Pi-Version, dort Soloist). Die Anmeldung ist deshalb nicht mehr in der Oberfläche; ob Spotify auf anderem
-Weg zurückkommt, ist offen.
+Spotify: Jeder Raum ist ein Gerät in der Spotify-App. Das übernimmt der zweite Container ([`../spotify/`](../spotify/player.sh)),
+angemeldet wird in IDA. Port 8090 ist nur für ihn und darf nie veröffentlicht werden. Details: `docs/ESP32-BOARD.md`.

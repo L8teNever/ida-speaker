@@ -68,19 +68,16 @@ im Echtzeit-Takt in 20-ms-Blöcken (640 Bytes). Das Board spielt mit etwa 150–
 
 ## Spotify
 
-Im Server (`server/src/spotify.rs`, librespot als Bibliothek), ohne Änderung an der Firmware.
-**Stand 2026-12-03: praktisch aus.** librespot bekommt seit 2026 keine Audio-Schlüssel von Spotify (Lieder werden
-übersprungen), die Anmelde-Oberfläche ist mit der Website entfallen. Die Endpunkte `/api/spotify/*` gibt es noch.
-- Ein Spotify-Konto für den Server: einmal auf der Website anmelden (OAuth mit PKCE, Weiterleitung auf
-  `http://127.0.0.1:5588/login`, die Adresse wird auf der Website eingefügt). Zugangsdaten liegen in `/data/spotify/`.
-- Pro Raum ein Spotify-Connect-Gerät mit dem Raumnamen. Es meldet sich über Spotifys Server an, nicht per mDNS im WLAN.
-  Deshalb geht das auch, wenn der Server nicht im Heimnetz steht.
-- Musik: 44,1 kHz Stereo → 16 kHz mono → Musik-Warteschlange des Raums. Der Mischer mischt sie unter Stimme und Töne. Während
-  eines Gesprächs oder beim Klingeln wird sie leiser (15 %). Ohne Board läuft sie im Echtzeit-Takt ins Leere.
+Jeder Raum ist ein Gerät in der Spotify-App (`server/src/spotify.rs`), ohne Änderung an der Firmware. Braucht Spotify Premium.
+
+- **Abspielen:** Container `spotify` (Ordner `spotify/`, nur amd64) mit einem Chrome pro Raum und Spotifys offiziellem Web-Player.
+  Der Ton geht als 16 kHz mono zum ida-server und wird dort unter die Stimme gemischt, im Gespräch und beim Klingeln leiser.
+  librespot bekommt seit 2026 keine Audio-Schlüssel mehr, Soloist lässt sich nur aus demselben WLAN anmelden.
+- **Anmeldung:** einmal in IDA (Einstellungen → Lautsprecher → Spotify). Der Server holt das Token über
+  `POST /device/spotify` beim Voice-Dienst.
+- **Port 8090** (`PLAYER_PORT`) gehört nur dem Player-Container: Er gibt das Spotify-Token heraus und darf nie veröffentlicht werden.
 - IDA bekommt beim Ticket den Spotify-Namen des Raums, `music`-Befehle (play, pause, next, volume, load …) gehen an das Gerät.
-- Mit einem Konto spielt immer nur ein Gerät zur selben Zeit (Spotify-Regel). Mehrere Konten und eine Gruppe mit
-  gemeinsamer Uhr sind spätere Schritte.
-- Klang: Das Board bekommt nur 16 kHz. Für bessere Musik müsste die Wiedergabe-Strecke zum Board eine höhere Rate bekommen.
+- Mit einem Konto spielt immer nur ein Gerät zur selben Zeit (Spotify-Regel).
 
 ## Firmware auf dem Board (`firmware/`, gebaut, ungetestet)
 

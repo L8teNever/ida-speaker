@@ -57,8 +57,12 @@ pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
     serde_json::json!({ "prompt": prompt, "smart_home": s.smart_home, "oneshot": true, "spotify": room.spotify_name(), "timers": timers })
 }
 
-/// Holt ein Ticket (gilt eine Minute).
-pub async fn ticket(s: &Settings, room: &Room) -> anyhow::Result<Ticket> {
+/// Anfrage an IDAs Voice-Dienst als dieser Raum (`/device/<path>` mit Gerätename und Schlüssel).
+pub fn device_request(
+    s: &Settings,
+    room: &Room,
+    path: &str,
+) -> anyhow::Result<reqwest::RequestBuilder> {
     let cfg = room.cfg();
     let key = if cfg.device_key.is_empty() {
         &s.ida.device_key
@@ -68,11 +72,17 @@ pub async fn ticket(s: &Settings, room: &Room) -> anyhow::Result<Ticket> {
     if s.ida.url.is_empty() || cfg.device_name.is_empty() || key.is_empty() {
         anyhow::bail!("IDA ist noch nicht eingerichtet (Adresse, Gerätename, Schlüssel)");
     }
-    let res = http()
-        .post(format!("{}/device/ticket", s.ida.url))
+    Ok(http()
+        .post(format!("{}/device/{path}", s.ida.url))
         .header("x-device-name", &cfg.device_name)
         .header("x-device-key", key)
-        .headers(access_headers(s))
+        .headers(access_headers(s)))
+}
+
+/// Holt ein Ticket (gilt eine Minute).
+pub async fn ticket(s: &Settings, room: &Room) -> anyhow::Result<Ticket> {
+    let cfg = room.cfg();
+    let res = device_request(s, room, "ticket")?
         .json(&ticket_body(s, room))
         .send()
         .await

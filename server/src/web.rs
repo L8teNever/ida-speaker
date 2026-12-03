@@ -37,9 +37,6 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/rooms/{id}/mute", post(mute))
         .route("/api/rooms/{id}/timers/{tid}", delete(delete_timer))
         .route("/api/rooms/{id}/music", post(music))
-        .route("/api/spotify/login", post(spotify_login))
-        .route("/api/spotify/code", post(spotify_code))
-        .route("/api/spotify/logout", post(spotify_logout))
         .with_state(hub)
 }
 
@@ -87,7 +84,6 @@ async fn state(State(hub): Hubs) -> Json<Value> {
             "speech_rms": s.speech_rms,
             "tones": s.tones,
         },
-        "spotify": { "user": hub.spotify.user() },
         "rooms": hub.rooms().iter().map(|r| room_json(r)).collect::<Vec<_>>(),
     }))
 }
@@ -267,27 +263,4 @@ async fn music(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<MusicIn>)
             "Spotify ist in diesem Raum nicht verbunden",
         )
     }
-}
-
-/// Neuer Anmelde-Link für Spotify.
-async fn spotify_login(State(hub): Hubs) -> Json<Value> {
-    Json(json!({ "url": hub.spotify.login_url() }))
-}
-
-#[derive(Deserialize)]
-struct CodeIn {
-    url: String,
-}
-
-/// Weiterleitungs-Adresse nach der Spotify-Anmeldung einlösen.
-async fn spotify_code(State(hub): Hubs, Json(i): Json<CodeIn>) -> Response {
-    match hub.spotify.finish(&i.url).await {
-        Ok(user) => Json(json!({ "ok": true, "user": user })).into_response(),
-        Err(e) => err(StatusCode::BAD_REQUEST, &format!("{e:#}")),
-    }
-}
-
-async fn spotify_logout(State(hub): Hubs) -> Json<Value> {
-    hub.spotify.logout();
-    Json(json!({ "ok": true }))
 }

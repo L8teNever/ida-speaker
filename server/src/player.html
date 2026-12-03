@@ -1,0 +1,82 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>IDA Spotify-Player</title>
+<script>
+// Läuft unsichtbar in Chrome (Container spotify): ein Spotify-Gerät für einen Raum. Siehe server/src/spotify.rs
+const base = location.pathname.replace(/\/$/, "");
+const st = { running: false, playing: false, track: "", artist: "", volume: 70, error: "" };
+let player, device, ws;
+const sdkReady = new Promise((ok) => { window.onSpotifyWebPlaybackSDKReady = ok; });
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const send = (change) => { Object.assign(st, change); if (ws?.readyState === 1) ws.send(JSON.stringify(st)); };
+
+// Server weg oder Raum umbenannt: warten, bis er antwortet, dann frisch anfangen
+async function restart(ms = 1000) {
+  for (;;) {
+    await sleep(ms);
+    try { if ((await fetch(base)).ok) return location.reload(); } catch {}
+    ms = 3000;
+  }
+}
+
+async function token() {
+  const r = await fetch(`${base}/token`);
+  if (!r.ok) throw new Error(await r.text());
+  return r.text();
+}
+
+async function api(path, body) {
+  const t = await token();
+  for (let i = 0; ; i++) {
+    const r = await fetch(`https://api.spotify.com/v1/me/player${path}`, {
+      method: "PUT", headers: { authorization: `Bearer ${t}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (r.ok) return;
+    if (r.status !== 404 || i >= 3) throw new Error((await r.json().catch(() => ({}))).error?.message || `HTTP ${r.status}`);
+    await sleep(1000);   // gerade erst angemeldet: Spotify kennt das Gerät noch nicht
+  }
+}
+
+const setVolume = async (p) => { p = Math.max(0, Math.min(100, p)); await player.setVolume(p / 100); send({ volume: p }); };
+
+const COMMANDS = {
+  // Läuft die Musik gerade woanders (Handy, PC), holt Spotify sie hierher; sonst einfach weiter
+  play: async () => (await player.getCurrentState()) ? player.resume() : api("", { device_ids: [device], play: true }),
+  pause: () => player.pause(),
+  toggle: async () => (await player.getCurrentState()) ? player.togglePlay() : COMMANDS.play(),
+  next: () => player.nextTrack(),
+  prev: () => player.previousTrack(),
+  volume: (p) => setVolume(p),
+  volume_by: async (d) => setVolume(Math.round((await player.getVolume()) * 100) + d),
+  load: (uri) => api(`/play?device_id=${device}`, /^spotify:(track|episode):/.test(uri) ? { uris: [uri] } : { context_uri: uri }),
+};
+
+async function start(name) {
+  await sdkReady;
+  player = new Spotify.Player({ name, volume: st.volume / 100, getOAuthToken: (cb) => token().then(cb, (e) => send({ error: e.message })) });
+  player.addListener("ready", (d) => { device = d.device_id; send({ running: true, error: "" }); });
+  player.addListener("not_ready", () => { send({ running: false, playing: false }); restart(20000); });
+  player.addListener("player_state_changed", (s) => {
+    const t = s?.track_window?.current_track;
+    send({ playing: !!s && !s.paused, track: t?.name || "", artist: (t?.artists || []).map((a) => a.name).join(", "), ...(s && !s.paused ? { error: "" } : {}) });
+  });
+  const fail = (text, again) => ({ message }) => { send({ error: `${text}: ${message}`, ...(again ? { running: false } : {}) }); if (again) restart(60000); };
+  player.addListener("initialization_error", fail("Player startet nicht", true));
+  player.addListener("authentication_error", fail("Spotify lehnt die Anmeldung ab", true));
+  player.addListener("account_error", fail("Spotify Premium nötig", true));
+  player.addListener("playback_error", fail("Lied lässt sich nicht abspielen"));
+  player.addListener("autoplay_failed", () => send({ error: "Chrome blockiert die Wiedergabe" }));
+  await player.connect();
+}
+
+ws = new WebSocket(`ws://${location.host}${base}/ws`);
+ws.onclose = () => { player?.disconnect(); restart(); };
+ws.onmessage = async (m) => {
+  const { action, value } = JSON.parse(m.data);
+  try {
+    if (action === "name") return await start(value);
+    if (!device) throw new Error("Player ist noch nicht verbunden");
+    await COMMANDS[action]?.(value);
+  } catch (e) { send({ error: e.message }); }
+};
+</script>
+<script src="https://sdk.scdn.co/spotify-player.js" onerror="restart(30000)"></script>

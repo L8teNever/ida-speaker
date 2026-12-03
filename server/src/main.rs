@@ -43,6 +43,15 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         "Website http://<server>:{port}, Boards verbinden sich mit ws://<server>:{port}/board"
     );
+    // Nur für den Spotify-Player im Docker-Netz (gibt das Spotify-Token heraus): diesen Port nie veröffentlichen
+    let player_port: u16 = std::env::var("PLAYER_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8090);
+    let player =
+        tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], player_port))).await?;
+    tokio::spawn(axum::serve(player, spotify::router(hub.clone())).into_future());
+
     axum::serve(listener, web::router(hub))
         .with_graceful_shutdown(async {
             let mut term =

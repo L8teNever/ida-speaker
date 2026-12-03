@@ -20,5 +20,16 @@ services:
       # Optional: füllt die Felder, solange sie auf der Website leer sind
       # - IDA_URL=http://192.168.178.3:8086
       # - IDA_DEVICE_KEY=
+
+  # Spotify: jeder Raum als Gerät in der Spotify-App (nur amd64, Anmeldung in IDA unter Einstellungen → Lautsprecher)
+  spotify:
+    image: ghcr.io/l8tenever/ida-spotify:latest
+    restart: unless-stopped
+    mem_limit: 2g
+    environment:
+      - PLAYER_SERVER=ida-server:8090
+    volumes:
+      - ida-spotify:/data
 volumes:
   ida-server:
+  ida-spotify:
