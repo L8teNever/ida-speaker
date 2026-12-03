@@ -1,5 +1,5 @@
 // Wake-Word mit Espressif WakeNet (esp-sr). Das Wort wird in menuconfig gewählt
-// ("ESP Speech Recognition" → "Load Wake Word Model"), Standard ist "Jarvis".
+// ("ESP Speech Recognition" → "Load Wake Word Model"), Standard ist "Computer".
 #include "sdkconfig.h"
 
 #if CONFIG_IDA_WAKE_WAKENET

@@ -34,8 +34,8 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 # Setup-Seite (SoftAP): größere Header erlauben
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 
-# Standard-Wake-Word: "Jarvis" (austauschbar, siehe README)
-CONFIG_SR_WN_WN9_JARVIS_TTS=y
+# Standard-Wake-Word: "Computer" (austauschbar, siehe README)
+CONFIG_SR_WN_WN9_COMPUTER_TTS=y
 CONFIG_SR_MN_EN_NONE=y
 CONFIG_SR_MN_CN_NONE=y
 

@@ -75,14 +75,14 @@ Heute (Pi): Soloist → virtuelle Soundkarte → `parec` → Mischer → Lautspr
 ESP-IDF 5.5 in C, Details und Aufspielen in `firmware/README.md`.
 1. Start: beim ersten Mal Setup-Hotspot `IDA-Board-XXXX` (WLAN, Server, Raum), danach WLAN und `ws://<server>:8080/board`,
    `hello` mit MAC, bei Abbruch neu verbinden.
-2. Zuhören: ES7210 (2 Mikrofone + Lautsprecher-Referenz), esp-sr AFE mit Echo-Filter, Wake-Word „Jarvis“ (WakeNet).
+2. Zuhören: ES7210 (2 Mikrofone + Lautsprecher-Referenz), esp-sr AFE mit Echo-Filter, Wake-Word „Computer“ (WakeNet).
 3. Bei Wake-Word oder mittlerer Taste: `wake` senden und sofort das gefilterte Mikrofon streamen, bis `idle` oder `muted` kommt.
 4. Abspielen: Ringpuffer (150 ms Vorlauf) → ES8311 → Verstärker (EXIO 8). Bei `stop` Puffer leeren.
 5. LED-Ring zeigt den Zustand, Tasten: lauter, leiser, Mitte (sprechen/stoppen, lang stumm, 8 s Setup).
 6. Partitionen sind OTA-fähig; das Update übers Netz selbst fehlt noch.
 
 ### Wake-Word
-Fertiges Wort von Espressif („Jarvis“, in menuconfig austauschbar). Die Erkennung steckt hinter `firmware/main/wake.h`,
+Fertiges Wort von Espressif („Computer“, in menuconfig austauschbar). Die Erkennung steckt hinter `firmware/main/wake.h`,
 ein eigenes Wort (z. B. microWakeWord) kommt später als weitere Umsetzung dazu. Der Server erkennt selbst kein Wake-Word;
 ohne Wort geht ein Gespräch per Taste oder über die Website.
 

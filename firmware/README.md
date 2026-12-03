@@ -53,9 +53,9 @@ rot = stumm · orange blinkend = WLAN oder Server fehlt · lila = Setup · weiß
 
 ## Wake-Word
 
-Standard ist **„Jarvis“** (fertiges WakeNet-Modell von Espressif). Andere fertige Wörter (z. B. „Alexa“, „Hi ESP“,
-„Computer“, „Hey Willow“, „Sophia“) gibt es in `idf.py menuconfig` → *ESP Speech Recognition* → *Load Wake Word Model*.
-Dort genau eins auswählen, `CONFIG_SR_WN_WN9_JARVIS_TTS` in `sdkconfig.defaults` entsprechend ersetzen, neu bauen.
+Standard ist **„Computer“** (fertiges WakeNet-Modell von Espressif). Andere fertige Wörter (z. B. „Jarvis“, „Alexa“, „Hi ESP“,
+„Hey Willow“, „Sophia“) gibt es in `idf.py menuconfig` → *ESP Speech Recognition* → *Load Wake Word Model*.
+Dort genau eins auswählen, `CONFIG_SR_WN_WN9_COMPUTER_TTS` in `sdkconfig.defaults` entsprechend ersetzen, neu bauen.
 
 **Eigenes Wort später:** Die Erkennung steckt hinter `main/wake.h`. Ein neues Verfahren (z. B. ein selbst trainiertes
 Wort mit microWakeWord/TFLite) bekommt eine eigene Datei `main/wake_<name>.c` mit denselben sechs Funktionen und einen
