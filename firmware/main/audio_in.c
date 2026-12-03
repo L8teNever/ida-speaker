@@ -10,6 +10,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "model_path.h"
 #include "wake.h"
@@ -140,7 +141,10 @@ bool audio_in_start(audio_wake_cb_t on_wake, audio_pcm_cb_t on_pcm)
         return false;
     }
     wake_attach(s_afe, s_data);
-    xTaskCreatePinnedToCore(feed_task, "afe_feed", 4096, NULL, 6, NULL, 0);
+    // Stack im PSRAM (internes RAM ist knapp, siehe link.c); der Task schreibt nie in den Flash
+    if (xTaskCreatePinnedToCoreWithCaps(feed_task, "afe_feed", 4096, NULL, 6, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+        ESP_LOGE(TAG, "Mikrofon-Task startet nicht");
+    }
     xTaskCreatePinnedToCore(fetch_task, "afe_fetch", 6144, NULL, 5, NULL, 1);
     return true;
 }

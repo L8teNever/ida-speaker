@@ -74,6 +74,7 @@ static void cmd_get(void)
     cJSON_AddStringToObject(o, "server_error", link_error());
     cJSON_AddNumberToObject(o, "ram", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     cJSON_AddNumberToObject(o, "ram_block", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(o, "ram_min", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     reply(o);
     cJSON_Delete(o);
 }

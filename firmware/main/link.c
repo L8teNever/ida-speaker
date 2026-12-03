@@ -129,6 +129,42 @@ static void tx_push(char kind, const void *data, size_t len)
     xSemaphoreGive(s_tx_lock);
 }
 
+static esp_websocket_client_config_t s_cfg;
+
+// Client anlegen und starten. Fehlt internes RAM für seinen Task, wird er wieder abgebaut (sonst ginge kein zweiter Versuch).
+static bool client_start(void)
+{
+    esp_websocket_client_handle_t ws = esp_websocket_client_init(&s_cfg);
+    if (!ws) {
+        snprintf(s_error, sizeof(s_error), "Verbindung lässt sich nicht anlegen (RAM %u/%u)",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        return false;
+    }
+    esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, on_event, NULL);
+    s_ws = ws;
+    if (esp_websocket_client_start(ws) == ESP_OK) {
+        return true;
+    }
+    snprintf(s_error, sizeof(s_error), "Verbindungs-Task startet nicht (internes RAM voll, %u/%u frei)",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    ESP_LOGE(TAG, "%s", s_error);
+    s_ws = NULL;
+    esp_websocket_client_destroy(ws);
+    return false;
+}
+
+static void retry_task(void *arg)
+{
+    do {
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    } while (!client_start());
+    for (;;) { // Stack liegt im PSRAM und bleibt einfach liegen (Selbst-Löschen geht dort nicht überall)
+        vTaskDelay(portMAX_DELAY);
+    }
+}
+
 void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_text, link_pcm_cb_t on_pcm,
                 link_state_cb_t on_state)
 {
@@ -186,13 +222,12 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
     s_tx_lock = xSemaphoreCreateMutex();
     s_tx = xMessageBufferCreateWithCaps(TX_BUFFER, MALLOC_CAP_SPIRAM);
     assert(s_tx_lock && s_tx);
-    s_ws = esp_websocket_client_init(&cfg);
-    esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, on_event, NULL);
+    s_cfg = cfg;
     // Erst der Client: sein Stack und der TLS-Aufbau brauchen internes RAM, das neben Wake-Word und WLAN knapp ist.
-    // Der Sende-Task kommt deshalb komplett ins PSRAM.
-    if (esp_websocket_client_start(s_ws) != ESP_OK) {
-        snprintf(s_error, sizeof(s_error), "Verbindungs-Task startet nicht (internes RAM voll)");
-        ESP_LOGE(TAG, "%s", s_error);
+    // Der Sende-Task kommt deshalb komplett ins PSRAM. Klappt der Start nicht, versucht es ein Task alle 3 s wieder.
+    if (!client_start() &&
+        xTaskCreatePinnedToCoreWithCaps(retry_task, "link_retry", 3072, NULL, 3, NULL, 1, MALLOC_CAP_SPIRAM) != pdPASS) {
+        ESP_LOGE(TAG, "Wiederholungs-Task startet nicht");
     }
     if (xTaskCreatePinnedToCoreWithCaps(tx_task, "link_tx", 8192, NULL, 7, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "Sende-Task startet nicht");
@@ -201,7 +236,7 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
 
 bool link_connected(void)
 {
-    return s_connected && esp_websocket_client_is_connected(s_ws);
+    return s_ws && s_connected && esp_websocket_client_is_connected(s_ws);
 }
 
 const char *link_error(void)

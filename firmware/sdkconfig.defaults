@@ -48,3 +48,14 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
 CONFIG_LWIP_TCP_WND_DEFAULT=32768
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+
+# Internes RAM (0.3.8): neben Wake-Word, WLAN und Audio blieben nur ~5 KB frei, der Verbindungs-Task (6 KB + TLS) startete nicht.
+# WLAN-Puffer: statische RX/TX-Puffer liegen im internen RAM (je ~1,6 KB). TX dynamisch (darf ins PSRAM), RX 8 statt 16.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER=y
+# WLAN-Code nicht ins IRAM (teilt sich beim S3 den Speicher mit dem Heap); kostet etwas Durchsatz, reicht für 32 KB/s
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
+# Nur sehr kleine malloc() bevorzugt intern, alles darüber ins PSRAM
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096

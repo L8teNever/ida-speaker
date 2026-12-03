@@ -5,6 +5,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
@@ -118,5 +119,8 @@ void player_start(void)
         ESP_LOGE(TAG, "kein Speicher für den Wiedergabepuffer");
         return;
     }
-    xTaskCreatePinnedToCore(player_task, "player", 4096, NULL, 7, NULL, 0);
+    // Stack im PSRAM: internes RAM braucht der Verbindungs-Task (TLS). Der Task schreibt nie in den Flash.
+    if (xTaskCreatePinnedToCoreWithCaps(player_task, "player", 4096, NULL, 7, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+        ESP_LOGE(TAG, "Wiedergabe-Task startet nicht");
+    }
 }
