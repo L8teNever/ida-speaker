@@ -1,5 +1,6 @@
 //! Timer und Wecker pro Raum. IDA stellt sie im Gespräch (`{"type":"timer"}`), sie klingeln über das Board
-//! des Raums und sind in `timers.json` gespeichert. Klingeln endet mit dem Wake-Word, per Website oder nach 2 Minuten.
+//! des Raums und sind in `timers.json` gespeichert. Klingeln endet mit dem Wake-Word, per Website oder nach 2 Minuten;
+//! beim Ausschalten sagt das Board kurz „Wecker ist aus.“ bzw. „Timer ist aus.“
 
 use crate::room::{Hub, Room, Timer, now_s};
 use crate::tones::{self, Beep};
@@ -67,19 +68,40 @@ pub fn cancel_id(hub: &Hub, room: &Room, id: u64) -> bool {
     gone
 }
 
-/// Klingeln beenden. `true` = es hat geklingelt.
+/// Ansagen „Wecker ist aus.“ / „Timer ist aus.“ (16 kHz, mono, 16 Bit LE; einmal mit IDAs Piper erzeugt,
+/// Stimme de_DE-kerstin-medium). Fest eingebaut: kommen sofort, auch wenn IDA gerade nicht erreichbar ist.
+const WECKER_AUS: &[u8] = include_bytes!("sounds/wecker-aus.pcm");
+const TIMER_AUS: &[u8] = include_bytes!("sounds/timer-aus.pcm");
+
+pub fn off_clip(alarm: bool) -> Vec<i16> {
+    let raw = if alarm { WECKER_AUS } else { TIMER_AUS };
+    raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect()
+}
+
+/// Klingeln beenden und kurz ansagen, was aus ist. `true` = es hat geklingelt.
 pub fn stop_ring(room: &Room) -> bool {
     let was = room.ringing.swap(false, Ordering::SeqCst);
     if was {
         room.clear_playback();
         room.log("Klingeln aus");
+        if room.connected() {
+            room.play(&off_clip(room.ring_alarm.load(Ordering::SeqCst)));
+        }
     }
     was
 }
 
-fn ring(room: Arc<Room>) {
+fn ring(room: Arc<Room>, alarm: bool) {
+    if room.ringing.load(Ordering::SeqCst) {
+        // klingelt schon; ein Wecker gewinnt für die Ansage
+        if alarm {
+            room.ring_alarm.store(true, Ordering::SeqCst);
+        }
+        return;
+    }
+    room.ring_alarm.store(alarm, Ordering::SeqCst);
     if room.ringing.swap(true, Ordering::SeqCst) {
-        return; // klingelt schon
+        return;
     }
     tokio::spawn(async move {
         let start = Instant::now();
@@ -119,8 +141,24 @@ pub async fn run(hub: Arc<Hub>) {
                     continue;
                 }
                 room.log(format!("{} „{}“ klingelt", kind(&t), t.label));
-                ring(room.clone());
+                ring(room.clone(), t.alarm);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ansagen_eingebaut() {
+        for alarm in [true, false] {
+            let c = off_clip(alarm);
+            // gut eine Sekunde Sprache, nicht leer und nicht übersteuert
+            assert!(c.len() > 16_000 / 2 && c.len() < 16_000 * 3, "{}", c.len());
+            let max = c.iter().map(|s| s.unsigned_abs()).max().unwrap();
+            assert!(max > 5000 && max < 30000, "{max}");
         }
     }
 }

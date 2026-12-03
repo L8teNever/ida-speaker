@@ -339,5 +339,7 @@ async fn timer_klingelt_ueber_das_board() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(!ringing(), "klingelt nach {msg} weiter");
+        // Danach sagt das Board „Timer ist aus.“
+        assert!(room.playing(), "keine Ansage nach {msg}");
     }
 }

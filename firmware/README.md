@@ -56,7 +56,8 @@ eines Gesprächs stellst du auf der Server-Website ein.
 Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
 
 LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · grün pulsierend = IDA spricht ·
-rot = stumm · lila = Setup · weiße Balken = Lautstärke.
+rot = stumm · lila = Setup · weiße Balken = Lautstärke · türkis schnell blinkend = Wecker/Timer klingelt
+(„Computer“ oder eine Taste macht ihn aus, danach sagt das Board „Wecker ist aus.“ bzw. „Timer ist aus.“).
 
 Fehler (blinkend):
 

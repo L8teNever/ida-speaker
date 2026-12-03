@@ -110,6 +110,8 @@ pub struct Room {
     pub info: Mutex<Info>,
     pub timers: Mutex<Vec<Timer>>,
     pub ringing: AtomicBool,
+    /// Was gerade klingelt: `true` = Wecker, `false` = Timer (für die Ansage beim Ausschalten).
+    pub ring_alarm: AtomicBool,
     /// Raum wurde gelöscht: seine Aufgaben enden.
     pub removed: AtomicBool,
     music: Mutex<Music>,
@@ -202,6 +204,7 @@ impl Hub {
             info: Mutex::new(Info::default()),
             timers: Mutex::new(Vec::new()),
             ringing: AtomicBool::new(false),
+            ring_alarm: AtomicBool::new(false),
             removed: AtomicBool::new(false),
             music: Mutex::new(Music {
                 queue: VecDeque::new(),

@@ -31,7 +31,7 @@ static const char *TAG = "ida";
 #define WIFI_KICK_MS 45000       // so lange ohne WLAN: Verbindung neu anstoßen
 #define OFFLINE_RESTART_MS 180000 // so lange ohne Server: Board neu starten (letzte Rettung, alles kommt vom Server)
 
-typedef enum { ST_IDLE, ST_MUTED, ST_CONNECTING, ST_LISTENING, ST_TALKING } server_state_t;
+typedef enum { ST_IDLE, ST_MUTED, ST_CONNECTING, ST_LISTENING, ST_TALKING, ST_RINGING } server_state_t;
 
 static volatile server_state_t s_state = ST_IDLE;
 static volatile bool s_muted;
@@ -135,10 +135,12 @@ static void on_text(const char *json, size_t len)
                 n = ST_LISTENING;
             } else if (strcmp(st, "talking") == 0) {
                 n = ST_TALKING;
+            } else if (strcmp(st, "ringing") == 0) {
+                n = ST_RINGING; // Wecker/Timer: Wake-Word bleibt an, Mikrofon zu (wie idle)
             }
             s_state = n;
             s_muted = n == ST_MUTED;
-            if (n == ST_IDLE || n == ST_MUTED) {
+            if (n == ST_IDLE || n == ST_MUTED || n == ST_RINGING) {
                 s_local_wake_until = 0; // Gespräch vorbei: Mikrofon zu
                 s_speech = false;
             }
@@ -308,7 +310,10 @@ static void leds_update(void)
     if (st == ST_IDLE && t < s_local_wake_until) {
         st = ST_CONNECTING;
     }
-    if (st == ST_TALKING) { // grün pulsierend: IDA spricht
+    if (st == ST_RINGING) { // türkis blinkend: Wecker/Timer klingelt, „Computer“ macht ihn aus
+        bool on = (t / 250) % 2 == 0;
+        board_led_fill(0, on ? LED_LEVEL : 0, on ? LED_LEVEL : 0);
+    } else if (st == ST_TALKING) { // grün pulsierend: IDA spricht
         int phase = (t / 20) % 100;
         int v = phase < 50 ? phase : 100 - phase;
         board_led_fill(0, (uint8_t)(LED_LEVEL / 4 + v * LED_LEVEL / 70), 0);
