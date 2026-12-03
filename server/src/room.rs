@@ -51,6 +51,15 @@ const MUSIC_DUCK: f32 = 0.15;
 /// Pro Sample so viel näher ans Ziel (ca. 30 ms Übergang, damit nichts knackt).
 const MUSIC_RAMP: f32 = 0.002;
 
+/// Sprechen ist so viel lauter als das Grundrauschen im Raum …
+const SPEECH_OVER_NOISE: u32 = 3;
+/// … aber nie leiser als das (RMS).
+const SPEECH_MIN: u32 = 200;
+/// So lange ohne lauten Block gilt noch als Sprechen (Pausen zwischen Wörtern).
+const SPEECH_HOLD_MS: u64 = 400;
+/// So viele Pegel-Meldungen (alle 5 s) zählen fürs Grundrauschen.
+const NOISE_SAMPLES: usize = 6;
+
 /// So viel Ton liegt nach dem letzten Block noch im Puffer des Boards.
 const BOARD_BUFFER_MS: u64 = 300;
 /// Abtastrate zum Board (Mikrofon und Lautsprecher des Boards teilen sich einen 16-kHz-Takt).
@@ -90,6 +99,11 @@ pub struct Room {
     pub muted: AtomicBool,
     /// Mikrofon-Blöcke des Boards für das laufende Gespräch.
     mic: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    /// Pegel im Raum, während niemand mit IDA spricht (letzte Meldungen des Boards).
+    noise: Mutex<VecDeque<u32>>,
+    /// Sprach-Anzeige: gerade an / wann zuletzt ein lauter Block kam.
+    speech_on: AtomicBool,
+    speech_ms: AtomicU64,
     pub cmd: mpsc::UnboundedSender<Cmd>,
     pub info: Mutex<Info>,
     pub timers: Mutex<Vec<Timer>>,
@@ -179,6 +193,9 @@ impl Hub {
             sent_state: Mutex::new(None),
             muted: AtomicBool::new(false),
             mic: Mutex::new(None),
+            noise: Mutex::new(VecDeque::new()),
+            speech_on: AtomicBool::new(false),
+            speech_ms: AtomicU64::new(0),
             cmd,
             info: Mutex::new(Info::default()),
             timers: Mutex::new(Vec::new()),
@@ -380,10 +397,50 @@ impl Room {
         *self.mic.lock().unwrap() = tx;
     }
 
-    /// Mikrofon-Block vom Board; ohne laufendes Gespräch wird er verworfen.
-    pub fn push_mic(&self, pcm: Vec<u8>) {
+    /// Mikrofon-Block vom Board; ohne laufendes Gespräch wird er verworfen. Hier und nicht erst im Gespräch wird
+    /// Sprechen erkannt: der Befehl kommt direkt nach dem Wake-Word, oft bevor IDA verbunden ist.
+    pub fn push_mic(&self, pcm: Vec<u8>, speech_rms: u32) {
         if let Some(tx) = self.mic.lock().unwrap().as_ref() {
+            if crate::call::rms_bytes(&pcm) >= self.speech_threshold(speech_rms) {
+                self.speech_ms.store(now_ms(), Ordering::Relaxed);
+                self.show_speech(true);
+            }
             let _ = tx.try_send(pcm);
+        }
+    }
+
+    /// Pegel-Meldung des Boards außerhalb eines Gesprächs: Grundrauschen lernen.
+    pub fn learn_noise(&self, rms: u32) {
+        let mut n = self.noise.lock().unwrap();
+        n.push_back(rms);
+        while n.len() > NOISE_SAMPLES {
+            n.pop_front();
+        }
+    }
+
+    /// Ab diesem Pegel spricht jemand: deutlich über dem Grundrauschen (leiseste der letzten Meldungen, damit
+    /// Gerede dazwischen nicht zählt), höchstens der eingestellte Sprach-Pegel.
+    fn speech_threshold(&self, speech_rms: u32) -> u32 {
+        match self.noise.lock().unwrap().iter().min() {
+            Some(n) => (n * SPEECH_OVER_NOISE).max(SPEECH_MIN).min(speech_rms),
+            None => speech_rms,
+        }
+    }
+
+    pub fn speaking(&self) -> bool {
+        self.speech_on.load(Ordering::Relaxed)
+    }
+
+    fn show_speech(&self, on: bool) {
+        if self.speech_on.swap(on, Ordering::Relaxed) != on {
+            self.send_json(serde_json::json!({ "type": "speech", "on": on }));
+        }
+    }
+
+    /// Anzeige wieder aus, sobald es still ist (vom Taktgeber alle 20 ms).
+    pub fn speech_tick(&self) {
+        if self.speaking() && now_ms() > self.speech_ms.load(Ordering::Relaxed) + SPEECH_HOLD_MS {
+            self.show_speech(false);
         }
     }
 
@@ -522,6 +579,38 @@ mod tests {
                 .collect(),
             Out::Text(t) => panic!("Text statt Ton: {t}"),
         }
+    }
+
+    #[tokio::test]
+    async fn sprechen_hebt_sich_vom_rauschen_ab() {
+        let dir = std::env::temp_dir().join(format!("ida-speech-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = Hub::load(dir.clone());
+        let room = hub.room_for("aa", "Test").unwrap();
+        let block =
+            |v: i16| -> Vec<u8> { [v; BLOCK].iter().flat_map(|s| s.to_le_bytes()).collect() };
+        assert_eq!(room.speech_threshold(1500), 1500); // noch nichts gelernt
+        for n in [900, 100, 120] {
+            room.learn_noise(n); // 900: da hat jemand geredet
+        }
+        assert_eq!(room.speech_threshold(1500), 300);
+        room.push_mic(block(500), 1500);
+        assert!(!room.speaking(), "ohne Gespräch keine Anzeige");
+        let (tx, _rx) = mpsc::channel(10);
+        room.set_mic(Some(tx));
+        room.push_mic(block(200), 1500);
+        assert!(!room.speaking());
+        room.push_mic(block(500), 1500);
+        assert!(room.speaking());
+        tokio::time::sleep(std::time::Duration::from_millis(SPEECH_HOLD_MS + 100)).await;
+        room.speech_tick();
+        assert!(!room.speaking());
+        // Laute Lüfter: Schwelle steigt mit, aber nie über die Einstellung
+        for _ in 0..NOISE_SAMPLES {
+            room.learn_noise(700);
+        }
+        assert_eq!(room.speech_threshold(1500), 1500);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

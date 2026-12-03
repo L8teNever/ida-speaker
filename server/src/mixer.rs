@@ -11,6 +11,7 @@ pub async fn run(room: Arc<Room>) {
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     while !room.removed.load(Ordering::Relaxed) {
         tick.tick().await;
+        room.speech_tick();
         if !room.connected() {
             // Ohne Board gibt es niemanden, der zuhört: nichts anstauen
             room.clear_queue_quiet();

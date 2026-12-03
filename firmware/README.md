@@ -55,7 +55,7 @@ eines Gesprächs stellst du auf der Server-Website ein.
 
 Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
 
-LED-Ring: aus = wartet aufs Wort · blauer Lauf = verbindet · hellblau = Mikrofon offen, Ruhe · weiß = Server hört Sprechen · grün pulsierend = IDA spricht ·
+LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · grün pulsierend = IDA spricht ·
 rot = stumm · orange blinkend = WLAN oder Server fehlt · lila = Setup · weiße Balken = Lautstärke.
 
 ## Wake-Word

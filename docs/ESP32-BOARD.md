@@ -59,7 +59,7 @@ von der Website gestartet wurde, nicht nur nach eigenem `wake`).
 Zum Board (Text/JSON):
 - `welcome` { room, volume, muted }
 - `state` { idle | muted | connecting | listening | talking }: für die LEDs, nur bei Änderung.
-- `speech` { on }: im Gespräch liegt der Pegel über der Schwelle `speech_rms` (zählt als Sprechen, hält das Gespräch offen). Das Board zeigt das am Ring weiß, sonst hellblau (Mikrofon offen, Ruhe). So sieht man, ob Geräusche im Raum schon als Sprechen gelten.
+- `speech` { on }: ab dem Wake-Word spricht gerade jemand (hält das Gespräch offen). Als Sprechen zählt das Dreifache des Grundrauschens (aus `stats`), höchstens `speech_rms`. Das Board leuchtet dabei blau, sonst ist der Ring aus.
 - `stop`: Wiedergabepuffer sofort leeren.
 - `volume` { value }: 0–100.
 

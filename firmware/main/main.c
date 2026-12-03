@@ -264,31 +264,14 @@ static void leds_update(void)
     if (st == ST_IDLE && t < s_local_wake_until) {
         st = ST_CONNECTING;
     }
-    if (s_speech && (st == ST_LISTENING || st == ST_TALKING)) {
-        board_led_fill(LED_LEVEL, LED_LEVEL, LED_LEVEL); // weiß: der Server hört gerade Sprechen
-        return;
-    }
-    switch (st) {
-    case ST_CONNECTING: { // blauer Lauf
-        int pos = (t / 90) % BOARD_LED_COUNT;
-        for (int i = 0; i < BOARD_LED_COUNT; i++) {
-            board_led_set(i, 0, 0, i == pos ? LED_LEVEL : LED_LEVEL / 8);
-        }
-        board_led_show();
-        break;
-    }
-    case ST_LISTENING: // hellblau: Mikrofon offen, aber gerade Ruhe
-        board_led_fill(0, LED_LEVEL / 2, LED_LEVEL);
-        break;
-    case ST_TALKING: { // grün pulsierend
+    if (st == ST_TALKING) { // grün pulsierend: IDA spricht
         int phase = (t / 20) % 100;
         int v = phase < 50 ? phase : 100 - phase;
         board_led_fill(0, (uint8_t)(LED_LEVEL / 4 + v * LED_LEVEL / 70), 0);
-        break;
-    }
-    default:
+    } else if (st != ST_IDLE && s_speech) { // blau: der Server hört gerade Sprechen
+        board_led_fill(0, 0, LED_LEVEL);
+    } else {
         board_led_fill(0, 0, 0);
-        break;
     }
 }
 

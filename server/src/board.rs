@@ -13,7 +13,7 @@
 //! Zum Board (Text/JSON):
 //! - `{"type":"welcome","room":"Küche","volume":70,"muted":false}`
 //! - `{"type":"state","state":"idle"|"muted"|"connecting"|"listening"|"talking"}`
-//! - `{"type":"speech","on":true|false}` – im Gespräch: Pegel liegt über `speech_rms` (zählt als Sprechen).
+//! - `{"type":"speech","on":true|false}` – ab dem Wake-Word: gerade spricht jemand (Pegel deutlich über dem Grundrauschen).
 //!   Das Board zeigt das am Ring, damit man sieht, was der Server als Sprechen erkennt.
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
 //! - `{"type":"volume","value":70}`
@@ -82,7 +82,10 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
                 msg = socket.recv() => {
                     match msg {
                         Some(Ok(Message::Text(t))) => on_text(&hub, &room, &t),
-                        Some(Ok(Message::Binary(b))) => room.push_mic(b.to_vec()),
+                        Some(Ok(Message::Binary(b))) => {
+                            let speech_rms = hub.settings.lock().unwrap().speech_rms;
+                            room.push_mic(b.to_vec(), speech_rms);
+                        }
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                         Some(Ok(_)) => {} // Ping/Pong beantwortet axum selbst
                     }
@@ -164,6 +167,11 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
         // Pegel der Mikrofon-Kanäle (alle paar Sekunden), nur zur Fehlersuche: in /api/state zu sehen
         "stats" => {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+                if v["streaming"] == false
+                    && let Some(rms) = v["out_rms"].as_u64()
+                {
+                    room.learn_noise(rms as u32);
+                }
                 room.info.lock().unwrap().stats = v;
             }
         }
