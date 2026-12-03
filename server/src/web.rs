@@ -1,4 +1,6 @@
-//! Website und kleine JSON-Schnittstelle: Räume ansehen, einstellen, Gespräch testen.
+//! JSON-Schnittstelle: Räume ansehen, einstellen, Gespräch testen. Eine eigene Website gibt es nicht mehr:
+//! IDA reicht `/api/state`, `/api/settings` und `/api/rooms/…` durch (Einstellungen → Lautsprecher, `SPEAKER_URL`).
+//! Die Schnittstelle hat keine Anmeldung und gehört nur ins interne Netz; ins Internet geht nur `/board`.
 
 use crate::board;
 use crate::call::Cmd;
@@ -7,7 +9,7 @@ use crate::room::{Hub, Room, now_s};
 use crate::timers;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -21,7 +23,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
     Router::new()
         .route(
             "/",
-            get(|| async { Html(include_str!("../web/index.html")) }),
+            get(|| async {
+                "ida-server: Die Einstellungen sind in IDA unter Einstellungen → Lautsprecher."
+            }),
         )
         .route("/health", get(|| async { "ok" }))
         .route("/board", get(board::ws_handler))

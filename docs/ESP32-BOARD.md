@@ -19,12 +19,12 @@ Wer im Heimnetz ist, darf zugreifen. Den Port also nicht ins Internet stellen (a
 Board (ESP32-S3)                         Server (Docker, ein Container)
   Mikrofone ─► AEC + Wake-Word ─► WLAN ─►  ida-server
   Lautsprecher ◄─ Puffer ◄──────── WLAN ◄─   ├─ pro Raum: Gespräch mit IDA, Timer, Takt-Mischer
-                                             └─ Website (Räume, Einstellungen, Test)
+                                             └─ /api für IDA (Einstellungen → Lautsprecher)
 ```
 
 ## Server (`server/`, gebaut)
 
-- `docker compose up -d` im Ordner `server/` (oder Image `ghcr.io/l8tenever/ida-server`), Website auf Port 8080.
+- `docker compose up -d` im Ordner `server/` (oder Image `ghcr.io/l8tenever/ida-server`), Port 8080; eingestellt wird in IDA unter Einstellungen → Lautsprecher (`SPEAKER_URL`).
 - Aus dem Pi-Programm übernommen: Ticket und WebSocket zu IDA, Stille- und Zeitende, Timer/Wecker.
 - Weggelassen: Vosk (nur ein Wake-Word, das Board erkennt es), zweiter Name, Echo-Filter, Kalibrierung,
   WLAN, Bluetooth, WARP, Anwesenheit, Offline-Ansagen, Login.
@@ -63,7 +63,9 @@ im Echtzeit-Takt in 20-ms-Blöcken (640 Bytes). Das Board spielt mit etwa 150–
 
 ## Spotify
 
-Im Server (`server/src/spotify.rs`, librespot als Bibliothek), ohne Änderung an der Firmware:
+Im Server (`server/src/spotify.rs`, librespot als Bibliothek), ohne Änderung an der Firmware.
+**Stand 2026-12-03: praktisch aus.** librespot bekommt seit 2026 keine Audio-Schlüssel von Spotify (Lieder werden
+übersprungen), die Anmelde-Oberfläche ist mit der Website entfallen. Die Endpunkte `/api/spotify/*` gibt es noch.
 - Ein Spotify-Konto für den Server: einmal auf der Website anmelden (OAuth mit PKCE, Weiterleitung auf
   `http://127.0.0.1:5588/login`, die Adresse wird auf der Website eingefügt). Zugangsdaten liegen in `/data/spotify/`.
 - Pro Raum ein Spotify-Connect-Gerät mit dem Raumnamen. Es meldet sich über Spotifys Server an, nicht per mDNS im WLAN.
