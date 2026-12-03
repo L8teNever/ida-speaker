@@ -81,6 +81,12 @@ bool net_connected(void)
     return s_events && (xEventGroupGetBits(s_events) & BIT_CONNECTED);
 }
 
+int net_rssi(void)
+{
+    int rssi = 0;
+    return esp_wifi_sta_get_rssi(&rssi) == ESP_OK ? rssi : 0;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Setup-Hotspot
 

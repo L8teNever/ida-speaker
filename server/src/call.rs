@@ -53,7 +53,8 @@ pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
         .map(|t| serde_json::json!({ "label": t.label, "due": t.due, "alarm": t.alarm }))
         .collect();
     // Name in der Spotify-App (leer, solange Spotify hier nicht verbunden ist): dann steuert IDA dieses Gerät
-    serde_json::json!({ "prompt": prompt, "smart_home": s.smart_home, "spotify": room.spotify_name(), "timers": timers })
+    // oneshot: ein Wake-Word = ein Befehl. IDA begrüßt nicht, führt aus, antwortet kurz und legt auf.
+    serde_json::json!({ "prompt": prompt, "smart_home": s.smart_home, "oneshot": true, "spotify": room.spotify_name(), "timers": timers })
 }
 
 /// Holt ein Ticket (gilt eine Minute).
@@ -179,6 +180,9 @@ struct ServerMsg {
     #[serde(default)]
     uri: String,
 }
+
+/// So lange darf IDA still an einem Auftrag arbeiten, bevor die Stille-Regel wieder gilt.
+const WORK_MAX: Duration = Duration::from_secs(180);
 
 /// So schickt IDA Stellas Stimme (PCM 24 kHz).
 const IDA_VOICE_RATE: u32 = 24_000;
@@ -318,6 +322,9 @@ async fn talk(
     let mut board_gone = false;
     // Sprach-Anzeige am Ring: an, sobald ein Block über der Schwelle liegt, aus nach 400 ms darunter
     let mut speech_at: Option<Instant> = None;
+    // Ein Werkzeug läuft bzw. Ida arbeitet im Hintergrund: dann nicht wegen Stille auflegen
+    let mut tool_since: Option<Instant> = None;
+    let mut ida_since: Option<Instant> = None;
 
     loop {
         tokio::select! {
@@ -356,8 +363,20 @@ async fn talk(
                                     room.log(format!("IDA sendet {} Hz – das wird nicht umgerechnet", m.rate.unwrap_or(0)));
                                 }
                             }
-                            "text" => { room.said(&m.who, &m.text); last_activity = Instant::now(); }
-                            "tool" => if m.running { room.log(format!("Werkzeug: {}", m.name)); last_activity = Instant::now(); },
+                            "text" => {
+                                match m.who.as_str() {
+                                    "ida_frage" => ida_since = Some(Instant::now()),
+                                    "ida" => ida_since = None,
+                                    _ => {}
+                                }
+                                room.said(&m.who, &m.text);
+                                last_activity = Instant::now();
+                            }
+                            "tool" => {
+                                if m.running { room.log(format!("Werkzeug: {}", m.name)); }
+                                tool_since = m.running.then(Instant::now);
+                                last_activity = Instant::now();
+                            }
                             "interrupted" => { carry = None; down.reset(); room.clear_playback(); }
                             "timer" => match m.action.as_str() {
                                 "set" if m.due > 0 => timers::set(hub, room, &m.label, m.due, m.alarm),
@@ -413,7 +432,8 @@ async fn talk(
                     board_gone = true;
                     break;
                 }
-                if room.playing() {
+                let working = [tool_since, ida_since].into_iter().flatten().any(|t| t.elapsed() < WORK_MAX);
+                if room.playing() || working {
                     last_activity = Instant::now();
                 }
                 if speech_at.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) {

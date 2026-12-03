@@ -348,9 +348,13 @@ void app_main(void)
             buttons_poll(); // alle 40 ms (I2C)
         }
         leds_update();
-        if (tick % 250 == 0 && link_connected()) { // alle 5 s: Pegel an den Server (Fehlersuche Mikrofon)
-            char stats[256];
-            audio_in_stats_json(stats, sizeof(stats));
+        if (tick % 250 == 0 && link_connected()) { // alle 5 s: Pegel, WLAN und Laufzeit an den Server (Fehlersuche)
+            char stats[384];
+            audio_in_stats_json(stats, 256);
+            // Laufzeit und Reset-Grund zeigen, ob das Board neu gestartet ist oder nur die Verbindung weg war
+            size_t n = strlen(stats) - 1; // schließende Klammer ersetzen
+            snprintf(stats + n, sizeof(stats) - n, ",\"rssi\":%d,\"uptime_s\":%lld,\"reset\":%d}", net_rssi(),
+                     (long long)(now_ms() / 1000), (int)esp_reset_reason());
             link_send_json(stats);
         }
         tick++;

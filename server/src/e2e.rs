@@ -238,6 +238,7 @@ async fn gespraech_mit_takt_und_stopp() {
     assert_eq!(t.len(), 1);
     assert_eq!((t[0].0.as_str(), t[0].1.as_str()), ("kueche", "geheim"));
     assert_eq!(t[0].2["prompt"], "Allgemein.\n\nKüche.");
+    assert_eq!(t[0].2["oneshot"], true); // ein Wake-Word = ein Befehl
     drop(t);
 
     let room = hub.room("aa-bb-cc-01").unwrap();

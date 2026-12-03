@@ -7,6 +7,8 @@
 // Verbindet mit dem WLAN und wartet höchstens timeout_ms. Danach verbindet es im Hintergrund weiter.
 bool net_connect(const settings_t *s, int timeout_ms);
 bool net_connected(void);
+// Empfangsstärke in dBm (0 = nicht verbunden)
+int net_rssi(void);
 
 // Startet den Hotspot "IDA-Board-XXXX" mit Einstellungsseite (http://192.168.4.1).
 // Kehrt nicht zurück: nach dem Speichern oder nach 10 Minuten startet das Board neu.

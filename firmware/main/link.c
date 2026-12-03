@@ -1,17 +1,26 @@
 #include "link.h"
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/message_buffer.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 
 static const char *TAG = "link";
 
 #define TEXT_MAX 1024
+#define TX_MAX 1024            // größte Nachricht zum Server (1 Byte Art + Inhalt)
+#define TX_BUFFER (64 * 1024)  // rund 2 s Mikrofon
+#define TX_TIMEOUT_MS 8000
 
 static esp_websocket_client_handle_t s_ws;
 static link_text_cb_t s_on_text;
@@ -21,6 +30,8 @@ static volatile bool s_connected;
 static char s_hello[384];
 static char s_text[TEXT_MAX];
 static size_t s_text_len;
+static MessageBufferHandle_t s_tx;
+static SemaphoreHandle_t s_tx_lock; // ein Message-Buffer verträgt nur einen Schreiber zur Zeit
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *event_data)
 {
@@ -74,6 +85,38 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
     default:
         break;
     }
+}
+
+// Nur dieser Task sendet. Der WebSocket-Client trennt die ganze Verbindung, wenn ein Senden in den Timeout läuft.
+// Deshalb lang warten und so lange puffern, statt bei jedem WLAN-Hänger das Gespräch zu verlieren.
+static void tx_task(void *arg)
+{
+    static char msg[TX_MAX];
+    for (;;) {
+        size_t n = xMessageBufferReceive(s_tx, msg, sizeof(msg), portMAX_DELAY);
+        if (n < 2 || !link_connected()) {
+            continue; // ohne Verbindung verwerfen
+        }
+        if (msg[0] == 't') {
+            esp_websocket_client_send_text(s_ws, msg + 1, n - 1, pdMS_TO_TICKS(TX_TIMEOUT_MS));
+        } else {
+            esp_websocket_client_send_bin(s_ws, msg + 1, n - 1, pdMS_TO_TICKS(TX_TIMEOUT_MS));
+        }
+    }
+}
+
+// Wartet nie auf das Netz. Ist der Puffer voll, geht die Nachricht verloren.
+static void tx_push(char kind, const void *data, size_t len)
+{
+    static char msg[TX_MAX];
+    if (!link_connected() || len + 1 > sizeof(msg)) {
+        return;
+    }
+    xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    msg[0] = kind;
+    memcpy(msg + 1, data, len);
+    xMessageBufferSend(s_tx, msg, len + 1, 0);
+    xSemaphoreGive(s_tx_lock);
 }
 
 void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_text, link_pcm_cb_t on_pcm,
@@ -130,8 +173,12 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
         .pingpong_timeout_sec = 25,
         .crt_bundle_attach = esp_crt_bundle_attach, // für wss:// (z. B. über Cloudflare)
     };
+    s_tx_lock = xSemaphoreCreateMutex();
+    s_tx = xMessageBufferCreateWithCaps(TX_BUFFER, MALLOC_CAP_SPIRAM);
+    assert(s_tx_lock && s_tx);
     s_ws = esp_websocket_client_init(&cfg);
     esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, on_event, NULL);
+    xTaskCreatePinnedToCore(tx_task, "link_tx", 8192, NULL, 7, NULL, 0);
     esp_websocket_client_start(s_ws);
 }
 
@@ -142,15 +189,10 @@ bool link_connected(void)
 
 void link_send_json(const char *json)
 {
-    if (link_connected()) {
-        esp_websocket_client_send_text(s_ws, json, strlen(json), pdMS_TO_TICKS(500));
-    }
+    tx_push('t', json, strlen(json));
 }
 
 void link_send_pcm(const int16_t *pcm, size_t samples)
 {
-    if (link_connected()) {
-        // kurzer Timeout: lieber einen Block verlieren als die Mikrofon-Kette aufhalten
-        esp_websocket_client_send_bin(s_ws, (const char *)pcm, samples * sizeof(int16_t), pdMS_TO_TICKS(50));
-    }
+    tx_push('b', pcm, samples * sizeof(int16_t));
 }

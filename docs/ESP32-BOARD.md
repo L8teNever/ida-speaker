@@ -39,13 +39,18 @@ Gerätename bei IDA: jeder Raum meldet sich mit seinem eigenen Namen (Standard: 
 von IDA stehen. Ob IDA mehrere Gespräche gleichzeitig pro Agent erlaubt („Stella ist gerade in zwei Gesprächen“),
 ist noch zu prüfen.
 
+### Ein Wort, ein Befehl
+
+Der Server schickt beim Ticket `oneshot: true`. Nach dem Wake-Word sagt man direkt, was man will. IDA begrüßt nicht, führt
+es aus, antwortet kurz und legt auf. Für die nächste Frage braucht es wieder das Wake-Word.
+
 ### Protokoll `/board`
 
 Vom Board (Text/JSON):
 - `hello` { id, name?, version?, wake?, token? }: immer die erste Nachricht. `id` ist die MAC o. Ä.; `name` wird zum Raumnamen, wenn der Raum neu ist; `wake` ist das Wake-Word des Boards (nur zur Info); `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft.
 - `wake`: Wake-Word erkannt.
 - `button` { action }: `mute`, `unmute`, `stop`, `volume_up`, `volume_down`.
-- `stats` { format, rms[], peak[], out_rms, wakes, streaming }: alle 5 s die Pegel der Mikrofon-Kanäle (roh und gefiltert), nur zur Fehlersuche. Der Server zeigt die letzte Meldung in `/api/state` unter `stats`.
+- `stats` { format, rms[], peak[], out_rms, wakes, streaming, rssi, uptime_s, reset }: alle 5 s die Pegel der Mikrofon-Kanäle (roh und gefiltert), WLAN-Stärke, Laufzeit und Reset-Grund (`esp_reset_reason`), nur zur Fehlersuche. Der Server zeigt die letzte Meldung in `/api/state` unter `stats`.
 
 Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, 20-ms-Blöcke.
 Das Board streamt, solange der Zustand `connecting`, `listening` oder `talking` ist (auch wenn das Gespräch
