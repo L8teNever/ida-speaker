@@ -444,6 +444,15 @@ static void show_thinking(int64_t t)
     board_led_show();
 }
 
+// Zuhören: blau, langsam atmend (ca. 2 s) = das Mikrofon ist offen, du kannst sprechen. Sobald der Server Sprache erkennt,
+// leuchtet der Ring dauerhaft blau. Gilt nach dem Wake-Wort und auch, wenn IDA nach einer Frage auf deine Antwort wartet.
+static void show_listening(int64_t t)
+{
+    int phase = (int)((t / 20) % 100); // 100 * 20 ms = 2 s
+    int v = phase < 50 ? phase : 100 - phase; // 0..50..0
+    board_led_fill(0, 0, (uint8_t)(LED_LEVEL / 6 + v * LED_LEVEL / 90));
+}
+
 static void leds_update(void)
 {
     static int64_t offline_since;
@@ -480,6 +489,8 @@ static void leds_update(void)
         show_thinking(t);
     } else if (st != ST_IDLE && st != ST_MUTED && s_speech) { // blau: der Server hört gerade Sprechen
         board_led_fill(0, 0, LED_LEVEL);
+    } else if (st == ST_CONNECTING || st == ST_LISTENING) { // blau atmend: das Mikrofon ist offen, sprich jetzt
+        show_listening(t);
     } else if (s_muted) { // gelb: stumm (läuft ein Timer, zählt er in Gelb herunter)
         if (!show_timer(t, LED_LEVEL / 2, LED_LEVEL / 2, 0)) {
             board_led_fill(LED_LEVEL / 3, LED_LEVEL / 3, 0);

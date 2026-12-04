@@ -55,7 +55,7 @@ eines Gesprächs stellst du auf der Server-Website ein.
 
 Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
 
-LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · orange kreisend = IDA denkt nach (ab 0.4.7) · grün pulsierend = IDA spricht ·
+LED-Ring: aus = wartet aufs Wort · blau atmend = Mikrofon offen, du kannst sprechen (auch wenn IDA auf deine Antwort wartet, ab 0.4.9) · blau fest = hört dich gerade sprechen · orange kreisend = IDA denkt nach (ab 0.4.7) · grün pulsierend = IDA spricht ·
 gelb = stumm · lila = Setup · weiße Balken = Lautstärke · weißer Lauf-Punkt = verbindet gerade.
 
 Auto-Lautstärke (ab 0.4.8): Das Board misst, wie laut du sprichst, und schließt daraus grob auf die Entfernung. Sprichst
