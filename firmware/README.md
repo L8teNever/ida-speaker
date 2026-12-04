@@ -86,7 +86,14 @@ Standard ist **„Computer“** (fertiges WakeNet-Modell von Espressif). Andere 
 „Hey Willow“, „Sophia“) gibt es in `idf.py menuconfig` → *ESP Speech Recognition* → *Load Wake Word Model*.
 Dort genau eins auswählen, `CONFIG_SR_WN_WN9_COMPUTER_TTS` in `sdkconfig.defaults` entsprechend ersetzen, neu bauen.
 
-**Eigenes Wort später:** Die Erkennung steckt hinter `main/wake.h`. Ein neues Verfahren (z. B. ein selbst trainiertes
+**„Hey / Okay / Hallo Stella“ (eigenes Wort, ab 0.4.6):** Selbst trainiert mit microWakeWord (`../tools/wakeword`),
+Modell in `models/stella.tflite`. Es läuft in `main/own_wake.cpp` zusätzlich zu „Computer“ auf demselben echo-gefilterten
+Mikrofon, beide Wörter wecken das Board. Im Log steht dann `Wake-Word erkannt (eigenes)`, in den Mikrofon-Werten
+`own_wakes` (Treffer), `own_peak` (höchster Wert in %, -1 = Modell nicht geladen) und `own_us` (Rechenzeit).
+Schwelle: 0,90, beim Bauen änderbar mit `-DIDA_OWN_WAKE_CUTOFF=…`; die Empfindlichkeit der Server-Website gilt für beide Wörter.
+Ohne `models/stella.tflite` wird ohne eigenes Wort gebaut.
+
+**Weitere Verfahren:** Die Erkennung steckt hinter `main/wake.h`. Ein neues Verfahren (z. B. ein selbst trainiertes
 Wort mit microWakeWord/TFLite) bekommt eine eigene Datei `main/wake_<name>.c` mit denselben sechs Funktionen und einen
 Eintrag in der Auswahl *IDA Board → Wake-Word-Erkennung* (`Kconfig.projbuild`). Mikrofon-Kette, Echo-Filter und
 Server-Anbindung bleiben unverändert. Das Modell kann dann in die `model`-Partition (6 MB) oder ins Programm.

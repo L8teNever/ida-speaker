@@ -13,6 +13,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "model_path.h"
+#include "own_wake.h"
 #include "player.h"
 #include "wake.h"
 
@@ -34,6 +35,7 @@ static uint32_t s_raw_n;
 static double s_out_sq;
 static uint32_t s_out_n;
 static uint32_t s_wakes;
+static uint32_t s_own_wakes; // davon mit dem eigenen Wort
 static int s_nch;
 
 static void feed_task(void *arg)
@@ -90,6 +92,7 @@ static void fetch_task(void *arg)
                 wake_pause();
             } else {
                 wake_resume();
+                own_wake_reset();
             }
             paused = want_pause;
         }
@@ -115,9 +118,14 @@ static void fetch_task(void *arg)
             if (s_on_pcm) {
                 s_on_pcm(res->data, res->data_size / sizeof(int16_t));
             }
-        } else if (!paused && wake_detect(res)) {
-            ESP_LOGI(TAG, "Wake-Word erkannt (%s)", wake_name());
+        } else if (!paused) {
+            bool own = own_wake_detect(res->data, res->data_size / sizeof(int16_t));
+            if (!wake_detect(res) && !own) {
+                continue;
+            }
+            ESP_LOGI(TAG, "Wake-Word erkannt (%s)", own ? "eigenes" : wake_name());
             s_wakes++;
+            s_own_wakes += own;
             if (s_on_wake) {
                 s_on_wake();
             }
@@ -153,6 +161,7 @@ bool audio_in_start(audio_wake_cb_t on_wake, audio_pcm_cb_t on_pcm)
         return false;
     }
     wake_attach(s_afe, s_data);
+    own_wake_init();
     // Stack im PSRAM (internes RAM ist knapp, siehe link.c); der Task schreibt nie in den Flash
     if (xTaskCreatePinnedToCoreWithCaps(feed_task, "afe_feed", 4096, NULL, 6, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "Mikrofon-Task startet nicht");
@@ -206,7 +215,9 @@ void audio_in_stats_json(char *out, size_t len)
         o += snprintf(out + o, len - o, "%s%d", c ? "," : "", pk[c]);
     }
     if (o < (int)len) {
-        snprintf(out + o, len - o, "],\"out_rms\":%d,\"streaming\":%s}", on ? (int)sqrt(osq / on) : 0,
-                 s_streaming ? "true" : "false");
+        snprintf(out + o, len - o,
+                 "],\"out_rms\":%d,\"streaming\":%s,\"own_wakes\":%lu,\"own_peak\":%d,\"own_us\":%d}",
+                 on ? (int)sqrt(osq / on) : 0, s_streaming ? "true" : "false", (unsigned long)s_own_wakes,
+                 own_wake_peak(), own_wake_max_us());
     }
 }

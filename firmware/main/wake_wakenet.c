@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_wn_iface.h"
 #include "esp_wn_models.h"
+#include "own_wake.h"
 #include "wake.h"
 
 static const char *TAG = "wake";
@@ -75,6 +76,7 @@ static void apply_level(void)
         // Standard des Modells entspricht etwa Stufe 2 (Schwelle ~0,77)
         level = (level <= 0 ? 2 : level) + MUSIC_BOOST;
     }
+    own_wake_set_level(level);
     if (level <= 0) {
         s_afe->reset_wakenet_threshold(s_data, 1);
         ESP_LOGI(TAG, "Empfindlichkeit: Standard");

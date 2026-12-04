@@ -447,7 +447,9 @@ def phrases(x):
     idx = np.flatnonzero(db > noise + 7)
     if not len(idx):
         return []
-    return [(g[0] * FR, (g[-1] + 1) * FR) for g in np.split(idx, np.flatnonzero(np.diff(idx) > 20) + 1)]
+    groups = np.split(idx, np.flatnonzero(np.diff(idx) > 20) + 1)
+    # Leises Rascheln fällt raus, Rufe vom anderen Raumende liegen noch gut 20 dB über dem Rauschen
+    return [(g[0] * FR, (g[-1] + 1) * FR) for g in groups if db[g].max() >= noise[g[0]] + 16]
 for d in ("wecken", "stopp", "anderes"):
     ok = weg = 0
     for f in sorted(glob.glob(f"{p}/own_raw/{d}/*.wav")):
@@ -460,7 +462,7 @@ for d in ("wecken", "stopp", "anderes"):
                     wav.write(f"{p}/own/neg/anderes_{name}_{i}.wav", 16000, x[i:i + 48000]); ok += 1
             continue
         for a, b in phrases(x):
-            if not 0.4 <= (b - a) / 16000 <= 2.4:
+            if not 0.7 <= (b - a) / 16000 <= 2.4:  # kürzer = nur ein halber Ruf
                 weg += 1
                 continue
             ok += 1
