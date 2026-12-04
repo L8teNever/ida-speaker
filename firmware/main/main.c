@@ -40,6 +40,7 @@ static volatile int64_t s_local_wake_until;
 static volatile int s_volume = 70;
 static volatile int64_t s_show_volume_until;
 static volatile bool s_speech; // Server erkennt gerade Sprechen (Pegel über seiner Schwelle)
+static volatile bool s_heard;  // in diesem Gespräch wurde Sprechen erkannt, die Antwort kommt noch (= IDA denkt nach)
 static volatile int64_t s_timer_end;   // nächster Timer läuft ab (now_ms), 0 = keiner
 static volatile int64_t s_timer_total; // seine ganze Dauer in ms
 
@@ -142,6 +143,9 @@ static void on_text(const char *json, size_t len)
                 n = ST_RINGING; // Wecker/Timer: Wake-Word bleibt an, Mikrofon zu (wie idle)
             }
             s_state = n;
+            if (n != ST_CONNECTING && n != ST_LISTENING) {
+                s_heard = false; // spricht IDA oder ist das Gespräch zu: das Nachdenken ist vorbei
+            }
             s_muted = n == ST_MUTED;
             if (n == ST_IDLE || n == ST_MUTED || n == ST_RINGING) {
                 s_local_wake_until = 0; // Gespräch vorbei: Mikrofon zu
@@ -150,6 +154,9 @@ static void on_text(const char *json, size_t len)
         }
     } else if (strcmp(type, "speech") == 0) {
         s_speech = cJSON_IsTrue(cJSON_GetObjectItem(m, "on"));
+        if (s_speech) {
+            s_heard = true;
+        }
     } else if (strcmp(type, "stop") == 0) {
         player_flush();
     } else if (strcmp(type, "wake") == 0) {
@@ -188,6 +195,7 @@ static void on_link(bool connected)
         s_state = ST_IDLE;
         s_local_wake_until = 0;
         s_speech = false;
+        s_heard = false;
         player_flush();
     }
 }
@@ -336,6 +344,23 @@ static bool show_timer(int64_t t, uint8_t r, uint8_t g, uint8_t b)
     return true;
 }
 
+// Nachdenken: ein orangefarbener Punkt mit Schweif läuft weich im Kreis um den Ring (kein Blinken).
+static void show_thinking(int64_t t)
+{
+    const int turn_ms = 1100;                                    // eine Runde
+    float pos = (float)(t % turn_ms) * BOARD_LED_COUNT / turn_ms; // Position des Punkts in LED-Einheiten
+    for (int i = 0; i < BOARD_LED_COUNT; i++) {
+        float d = pos - (float)i;                                 // Abstand hinter dem Punkt
+        if (d < 0) {
+            d += BOARD_LED_COUNT;
+        }
+        float v = d < 3.0f ? (1.0f - d / 3.0f) : 0.0f;            // Schweif über gut 3 LEDs
+        v = 0.08f + 0.92f * v * v;                                // dünnes Grundleuchten, damit der Ring nie ganz dunkel ist
+        board_led_set(i, (uint8_t)(LED_LEVEL * v), (uint8_t)(LED_LEVEL * v * 0.4f), 0);
+    }
+    board_led_show();
+}
+
 static void leds_update(void)
 {
     static int64_t offline_since;
@@ -368,6 +393,8 @@ static void leds_update(void)
         int phase = (t / 20) % 100;
         int v = phase < 50 ? phase : 100 - phase;
         board_led_fill(0, (uint8_t)(LED_LEVEL / 4 + v * LED_LEVEL / 70), 0);
+    } else if ((st == ST_CONNECTING || st == ST_LISTENING) && s_heard && !s_speech) { // orange kreisend: IDA denkt nach
+        show_thinking(t);
     } else if (st != ST_IDLE && st != ST_MUTED && s_speech) { // blau: der Server hört gerade Sprechen
         board_led_fill(0, 0, LED_LEVEL);
     } else if (s_muted) { // gelb: stumm (läuft ein Timer, zählt er in Gelb herunter)

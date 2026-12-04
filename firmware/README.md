@@ -55,7 +55,7 @@ eines Gesprächs stellst du auf der Server-Website ein.
 
 Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
 
-LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · grün pulsierend = IDA spricht ·
+LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · orange kreisend = IDA denkt nach (ab 0.4.7) · grün pulsierend = IDA spricht ·
 gelb = stumm · lila = Setup · weiße Balken = Lautstärke · weißer Lauf-Punkt = verbindet gerade.
 
 Timer: Läuft ein Timer, leuchtet der Ring türkis und geht herunter, anfangs alle 7 LEDs, nach je 1/7 der Zeit eine
