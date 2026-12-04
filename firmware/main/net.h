@@ -19,6 +19,8 @@ net_problem_t net_problem(void);
 int net_rssi(void);
 // WLAN-Verbindung neu anstoßen (Wächter in main.c, wenn sie lange hängt)
 void net_kick(void);
+// Für die WLAN-Suche: ohne Verbindung den Dauer-Verbindungsversuch anhalten (true) und danach wieder aufnehmen (false)
+void net_pause(bool on);
 
 // Startet den Hotspot "IDA-Board-XXXX" mit Einstellungsseite (http://192.168.4.1).
 // Kehrt nicht zurück: nach dem Speichern oder nach 10 Minuten startet das Board neu.

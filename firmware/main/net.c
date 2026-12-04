@@ -24,6 +24,7 @@ static const char *TAG = "net";
 static EventGroupHandle_t s_events;
 static bool s_wifi_started;
 static volatile uint8_t s_reason; // Grund der letzten WLAN-Trennung (0 = verbunden / noch keiner)
+static volatile bool s_paused;    // WLAN-Suche läuft: nicht neu verbinden (sonst lehnt der Chip die Suche ab)
 
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -36,7 +37,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGW(TAG, "WLAN getrennt, Grund %d", s_reason);
         // Immer weiter versuchen: Router-Neustart o. Ä. soll das Board nicht ins Setup werfen
         vTaskDelay(pdMS_TO_TICKS(1000));
-        esp_wifi_connect();
+        if (!s_paused) {
+            esp_wifi_connect();
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = data;
         ESP_LOGI(TAG, "WLAN verbunden, IP " IPSTR, IP2STR(&ev->ip_info.ip));
@@ -110,8 +113,23 @@ bool net_connected(void)
     return s_events && (xEventGroupGetBits(s_events) & BIT_CONNECTED);
 }
 
+void net_pause(bool on)
+{
+    s_paused = on;
+    if (on) {
+        if (!net_connected()) {
+            esp_wifi_disconnect(); // laufenden Verbindungsversuch abbrechen
+        }
+    } else if (!net_connected()) {
+        esp_wifi_connect();
+    }
+}
+
 void net_kick(void)
 {
+    if (s_paused) {
+        return;
+    }
     ESP_LOGW(TAG, "WLAN hängt, neu anstoßen");
     esp_wifi_disconnect(); // löst DISCONNECTED aus, der Handler verbindet wieder
     esp_wifi_connect();

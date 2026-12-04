@@ -447,19 +447,39 @@ async function scanNets() {
     if (!r.ok) throw new Error(r.error || "Suche fehlgeschlagen");
     const seen = new Set();
     const list = $("nets");
+    const box = $("netList");
     list.innerHTML = "";
+    box.innerHTML = "";
     for (const n of r.nets.sort((a, b) => b.rssi - a.rssi)) {
       if (seen.has(n.ssid)) continue;
       seen.add(n.ssid);
+      const strength = n.rssi > -60 ? "stark" : n.rssi > -75 ? "mittel" : "schwach";
       const o = document.createElement("option");
       o.value = n.ssid;
-      o.label = n.rssi > -60 ? "stark" : n.rssi > -75 ? "mittel" : "schwach";
+      o.label = strength;
       list.appendChild(o);
+      // Sichtbare Liste: die Vorschläge im Feld zeigt Chrome nur beim Tippen und gefiltert nach dem Inhalt
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "alt" + (n.ssid === $("ssid").value ? " on" : "");
+      b.textContent = n.ssid + " · " + strength;
+      b.addEventListener("click", () => {
+        $("ssid").value = n.ssid;
+        for (const x of box.querySelectorAll("button")) x.classList.toggle("on", x === b);
+        $("pass").focus();
+      });
+      box.appendChild(b);
     }
     btn.textContent = seen.size + " gefunden";
+    if (!seen.size) box.innerHTML = "<small>Keine WLANs gefunden. Board näher an den Router und nochmal suchen.</small>";
   } catch (e) {
     log("WLAN-Suche: " + e.message);
     btn.textContent = "Suchen";
+    const box = $("netList");
+    box.innerHTML = "";
+    const m = document.createElement("small");
+    m.textContent = "Suche ging nicht: " + e.message + ". Nochmal auf „Suchen“ tippen.";
+    box.appendChild(m);
   } finally {
     btn.disabled = false;
   }

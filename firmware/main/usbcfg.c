@@ -91,15 +91,20 @@ static void cmd_scan(void)
         return;
     }
     wifi_scan_config_t sc = {0};
-    if (esp_wifi_scan_start(&sc, true) != ESP_OK) {
-        reply_simple("scan", false, "Suche gerade nicht möglich");
-        return;
+    // Ohne WLAN versucht das Board ständig zu verbinden, dabei lehnt der Chip die Suche ab: kurz anhalten
+    esp_err_t err = esp_wifi_scan_start(&sc, true);
+    for (int i = 0; err == ESP_ERR_WIFI_STATE && i < 3; i++) {
+        net_pause(true);
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        err = esp_wifi_scan_start(&sc, true);
     }
     uint16_t n = 20;
-    wifi_ap_record_t *recs = calloc(n, sizeof(wifi_ap_record_t));
-    if (!recs || esp_wifi_scan_get_ap_records(&n, recs) != ESP_OK) {
+    wifi_ap_record_t *recs = err == ESP_OK ? calloc(n, sizeof(wifi_ap_record_t)) : NULL;
+    bool got = recs && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK;
+    net_pause(false);
+    if (!got) {
         free(recs);
-        reply_simple("scan", false, "Suche fehlgeschlagen");
+        reply_simple("scan", false, err == ESP_OK ? "Suche fehlgeschlagen" : "Suche gerade nicht möglich");
         return;
     }
     cJSON *o = cJSON_CreateObject();
