@@ -76,6 +76,21 @@ pub struct Timer {
     /// Wecker (Uhrzeit) statt Timer (Dauer).
     #[serde(default)]
     pub alarm: bool,
+    /// Gestellt (Unix-Zeit, Sekunden); 0 bei Timern aus älteren Versionen. Für den Countdown am Ring.
+    #[serde(default)]
+    pub set: u64,
+}
+
+/// Restzeit und Gesamtdauer eines Timers in Sekunden. Ohne gültige Startzeit (alte Timer) gilt die Restzeit als
+/// Gesamtdauer, der Ring startet dann voll.
+pub fn countdown(t: &Timer, now: u64) -> (u64, u64) {
+    let left = t.due.saturating_sub(now);
+    let total = if t.set == 0 || t.set > t.due {
+        left
+    } else {
+        t.due - t.set
+    };
+    (left, total.max(left))
 }
 
 #[derive(Default)]
@@ -368,6 +383,20 @@ impl Room {
 
     pub fn send_json(&self, v: serde_json::Value) {
         self.send(Out::Text(v.to_string()));
+    }
+
+    /// Meldet dem Board den nächsten Timer (Wecker nicht), damit der Ring herunterzählt. `left` = 0: keiner läuft.
+    pub fn send_timer(&self) {
+        let next = self
+            .timers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| !t.alarm)
+            .min_by_key(|t| t.due)
+            .cloned();
+        let (left, total) = next.map_or((0, 0), |t| countdown(&t, now_s()));
+        self.send_json(serde_json::json!({ "type": "timer", "left": left, "total": total }));
     }
 
     pub fn send_volume(&self) {

@@ -29,6 +29,7 @@ pub fn set(hub: &Hub, room: &Room, label: &str, due: u64, alarm: bool) {
         label,
         due,
         alarm,
+        set: now_s(),
     };
     room.log(format!(
         "{} „{}“ gestellt (in {} s)",
@@ -42,6 +43,7 @@ pub fn set(hub: &Hub, room: &Room, label: &str, due: u64, alarm: bool) {
         list.truncate(30);
     }
     hub.save_timers();
+    room.send_timer();
 }
 
 /// Löscht Timer, deren Name den Text enthält (Groß/Klein egal); leer = alle. Ergebnis: wie viele.
@@ -54,6 +56,7 @@ pub fn cancel(hub: &Hub, room: &Room, label: &str) -> usize {
         before - list.len()
     };
     hub.save_timers();
+    room.send_timer();
     n
 }
 
@@ -65,6 +68,7 @@ pub fn cancel_id(hub: &Hub, room: &Room, id: u64) -> bool {
         list.len() != before
     };
     hub.save_timers();
+    room.send_timer();
     gone
 }
 
@@ -139,6 +143,7 @@ pub async fn run(hub: Arc<Hub>) {
                 continue;
             }
             hub.save_timers();
+            room.send_timer();
             for t in due {
                 if now.saturating_sub(t.due) > MISSED_S {
                     room.log(format!("{} „{}“ verpasst", kind(&t), t.label));
@@ -154,6 +159,25 @@ pub async fn run(hub: Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room::countdown;
+
+    #[test]
+    fn countdown_fuer_den_ring() {
+        let t = |due, set| Timer {
+            id: 1,
+            label: "Eier".into(),
+            due,
+            alarm: false,
+            set,
+        };
+        assert_eq!(countdown(&t(1000, 400), 700), (300, 600));
+        // alter Timer ohne Startzeit: voll starten statt dunkel (Gesamtdauer wäre sonst die Unix-Zeit)
+        assert_eq!(countdown(&t(1000, 0), 700), (300, 300));
+        // Startzeit nach Fälligkeit (Uhr verstellt): ebenso
+        assert_eq!(countdown(&t(1000, 2000), 700), (300, 300));
+        // schon fällig
+        assert_eq!(countdown(&t(1000, 400), 1200), (0, 600));
+    }
 
     #[test]
     fn ansagen_eingebaut() {

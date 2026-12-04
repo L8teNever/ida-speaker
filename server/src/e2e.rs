@@ -309,14 +309,26 @@ async fn timer_klingelt_ueber_das_board() {
     crate::timers::set(&hub, &room, "Eier", crate::room::now_s() + 1, false);
     assert_eq!(room.timer_list().len(), 1);
     assert!(hub.dir.join("timers.json").exists());
+    // Restzeit für den Countdown am Ring, danach (fällig) „kein Timer“, dann der Klingelton
+    let mut lefts = Vec::new();
     let got = tokio::time::timeout(Duration::from_secs(4), async {
         loop {
-            if let Some(Ok(Message::Binary(b))) = ws.next().await {
-                return b.len();
+            match ws.next().await {
+                Some(Ok(Message::Binary(b))) => return b.len(),
+                Some(Ok(Message::Text(t))) => {
+                    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "timer" {
+                        lefts.push(v["left"].as_u64().unwrap());
+                        assert!(v["total"].as_u64().unwrap() >= v["left"].as_u64().unwrap());
+                    }
+                }
+                _ => {}
             }
         }
     })
     .await;
+    assert!(lefts.len() >= 2 && lefts[0] <= 1, "{lefts:?}");
+    assert_eq!(lefts.last(), Some(&0), "{lefts:?}");
     assert!(got.is_ok(), "Klingelton kam nicht");
     assert!(room.ringing.load(std::sync::atomic::Ordering::Relaxed));
     // Beim Klingeln bleibt das Wake-Word am Board an (nicht "talking", auch während der Ton läuft)

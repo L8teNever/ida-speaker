@@ -18,6 +18,8 @@
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
 //! - `{"type":"volume","value":70}`
 //! - `{"type":"wake","level":0..10}` (Wake-Word-Empfindlichkeit, 0 = Standard; auch in `welcome` als `wake_level`)
+//! - `{"type":"timer","left":290,"total":300}` – nächster Timer des Raums (Wecker nicht) in Sekunden; der Ring zählt
+//!   damit selbst herunter. `left` 0 = kein Timer. Kommt nach `welcome` und bei jeder Änderung (gestellt, gelöscht, fällig).
 //!
 //! Zum Board (Binär): Wiedergabe-PCM (Stimme, Töne und Spotify gemischt), 16 kHz, mono, 16 Bit, little endian,
 //! schon im Echtzeit-Takt (640-Byte-Blöcke zu 20 ms).
@@ -80,6 +82,7 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
         .await
         .is_ok()
     {
+        room.send_timer(); // über die Warteschlange, also nach `welcome`
         loop {
             tokio::select! {
                 msg = socket.recv() => {

@@ -60,6 +60,8 @@ Zum Board (Text/JSON):
 - `welcome` { room, volume, muted, wake_level }
 - `state` { idle | muted | connecting | listening | talking | ringing }: für die LEDs, nur bei Änderung.
   `ringing` = Wecker/Timer klingelt: Wake-Word bleibt an (das Wort beendet das Klingeln), Mikrofon zu. Unbekannte Zustände behandelt das Board wie `idle`.
+- `timer` { left, total }: nächster Timer des Raums (Wecker nicht) in Sekunden, nach `welcome` und bei jeder Änderung.
+  Der Ring zählt damit selbst herunter (voll → leer). `left` 0 = kein Timer. Ältere Firmware ignoriert die Nachricht.
 - `speech` { on }: ab dem Wake-Word spricht gerade jemand (hält das Gespräch offen). Als Sprechen zählt das Dreifache des Grundrauschens (aus `stats`), höchstens `speech_rms`. Das Board leuchtet dabei blau, sonst ist der Ring aus.
 - `stop`: Wiedergabepuffer sofort leeren.
 - `volume` { value }: 0–100.

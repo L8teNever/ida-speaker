@@ -56,20 +56,25 @@ eines Gesprächs stellst du auf der Server-Website ein.
 Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät noch zu prüfen.
 
 LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · grün pulsierend = IDA spricht ·
-rot = stumm · lila = Setup · weiße Balken = Lautstärke · türkis schnell blinkend = Wecker/Timer klingelt
-(„Computer“ oder eine Taste macht ihn aus, danach sagt das Board „Wecker ist aus.“ bzw. „Timer ist aus.“).
+gelb = stumm · lila = Setup · weiße Balken = Lautstärke · weißer Lauf-Punkt = verbindet gerade.
 
-Fehler (blinkend):
+Timer: Läuft ein Timer, leuchtet der Ring türkis und geht herunter, anfangs alle 7 LEDs, nach je 1/7 der Zeit eine
+weniger (die gerade ablaufende wird langsam dunkler). Stumm zählt er in Gelb herunter. Ist er fertig, blinkt der ganze
+Ring türkis, bis man ihn ausmacht („Computer“ oder eine Taste, danach sagt das Board „Wecker ist aus.“ bzw.
+„Timer ist aus.“). Wecker zeigen keinen Countdown, sie blinken nur beim Klingeln.
 
-| Ring | Bedeutung |
+**Rot heißt immer Fehler**, sonst ist nichts rot. Die Zahl der roten LEDs sagt, was los ist. Langsam blinkend: das Board
+versucht es weiter von selbst. Schnell blinkend: eine Einstellung ist falsch, du musst etwas ändern.
+
+| Ring (rot) | Bedeutung |
 |---|---|
-| rot, langsam | WLAN nicht gefunden (Name falsch, zu weit weg, Router aus) |
-| rot, schnell | WLAN-Passwort falsch |
-| orange, langsam | WLAN verbindet gerade oder ist weg |
-| gelb, langsam | verbindet sich gerade mit dem Server |
-| gelb, schnell | Server oder Internet nicht erreichbar |
-| gelb, zweimal kurz | Server lässt das Board nicht rein (Adresse oder Schlüssel falsch) |
-| weiß, langsam | Board-Speicher voll, Verbindung startet nicht |
+| 1 LED, langsam | WLAN nicht gefunden oder weg (Name falsch, zu weit weg, Router aus) |
+| 1 LED, schnell | WLAN-Passwort falsch |
+| 2 LEDs, langsam | Server oder Internet nicht erreichbar |
+| 3 LEDs, schnell | Server lässt das Board nicht rein (Adresse oder Schlüssel falsch) |
+| 4 LEDs, langsam | Board-Speicher voll, Verbindung startet nicht |
+
+Kurz „verbindet gerade“ ist kein Fehler (weißer Lauf-Punkt). Klappt es 15 s lang nicht, zeigt der Ring 1 bzw. 2 rote LEDs.
 
 Das Board gibt nie auf: Bricht WLAN oder Server weg, verbindet es alle paar Sekunden neu. Hängt das WLAN länger als
 45 s, stößt es die Verbindung neu an. Ist es 3 Minuten ohne Server, startet es neu (Lautstärke, Stumm und Timer kommen

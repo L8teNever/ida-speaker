@@ -30,6 +30,7 @@ static const char *TAG = "ida";
 #define LED_LEVEL 40
 #define WIFI_KICK_MS 45000       // so lange ohne WLAN: Verbindung neu anstoßen
 #define OFFLINE_RESTART_MS 180000 // so lange ohne Server: Board neu starten (letzte Rettung, alles kommt vom Server)
+#define PROBLEM_AFTER_MS 15000   // so lange „verbindet“ ohne Erfolg: als Fehler (rot) zeigen
 
 typedef enum { ST_IDLE, ST_MUTED, ST_CONNECTING, ST_LISTENING, ST_TALKING, ST_RINGING } server_state_t;
 
@@ -39,6 +40,8 @@ static volatile int64_t s_local_wake_until;
 static volatile int s_volume = 70;
 static volatile int64_t s_show_volume_until;
 static volatile bool s_speech; // Server erkennt gerade Sprechen (Pegel über seiner Schwelle)
+static volatile int64_t s_timer_end;   // nächster Timer läuft ab (now_ms), 0 = keiner
+static volatile int64_t s_timer_total; // seine ganze Dauer in ms
 
 static int64_t now_ms(void)
 {
@@ -154,6 +157,21 @@ static void on_text(const char *json, size_t len)
         if (cJSON_IsNumber(wl)) {
             wake_set_level(wl->valueint);
         }
+    } else if (strcmp(type, "timer") == 0) {
+        // Restzeit vom Server (er hat die Uhr); der Ring zählt ab hier selbst herunter
+        cJSON *l = cJSON_GetObjectItem(m, "left");
+        cJSON *tt = cJSON_GetObjectItem(m, "total");
+        double left = cJSON_IsNumber(l) ? l->valuedouble : 0;
+        double total = cJSON_IsNumber(tt) ? tt->valuedouble : 0;
+        if (left > 0) {
+            if (total < left) {
+                total = left;
+            }
+            s_timer_total = (int64_t)(total * 1000);
+            s_timer_end = now_ms() + (int64_t)(left * 1000);
+        } else {
+            s_timer_end = 0;
+        }
     } else if (strcmp(type, "volume") == 0) {
         cJSON *v = cJSON_GetObjectItem(m, "value");
         if (cJSON_IsNumber(v)) {
@@ -253,42 +271,79 @@ static void buttons_poll(void)
 // ---------------------------------------------------------------------------------------------
 // LED-Ring
 
-// Fehler am Ring (Tabelle im README):
-//   rot langsam = WLAN nicht gefunden · rot schnell = WLAN-Passwort falsch · orange langsam = WLAN verbindet/verloren
-//   gelb langsam = Server verbindet · gelb schnell = Server/Internet nicht erreichbar · gelb doppelt = Server lässt nicht rein
-//   weiß langsam = Board-Speicher voll
-static void show_problem(int64_t t)
+// Rot heißt immer Fehler, sonst ist nichts rot. Die Zahl der LEDs sagt, was los ist, das Tempo, wer etwas tun muss
+// (Tabelle im README):
+//   1 langsam = WLAN nicht gefunden oder weg · 1 schnell = WLAN-Passwort falsch
+//   2 langsam = Server oder Internet nicht erreichbar · 3 schnell = Server lässt das Board nicht rein (Adresse/Schlüssel)
+//   4 langsam = Board-Speicher voll
+// Langsam: das Board versucht es weiter. Schnell: eine Einstellung ist falsch.
+// Nur „verbindet gerade“ ohne Fehler: ein weißer Punkt läuft im Kreis, erst nach PROBLEM_AFTER_MS wird es rot.
+static void show_problem(int64_t t, int64_t since)
 {
-    bool slow = (t / 700) % 2 == 0;       // 0,7 s an, 0,7 s aus
-    bool fast = (t / 150) % 2 == 0;       // 0,15 s an/aus
-    int p = (int)(t % 1600);              // doppelt: zweimal kurz, dann Pause
-    bool twice = p < 150 || (p >= 300 && p < 450);
-    uint8_t r = 0, g = 0, b = 0;
-    bool on = slow;
+    int count = 0;
+    bool fast = false;
     if (!net_connected()) {
         switch (net_problem()) {
-        case NET_NO_AP: r = LED_LEVEL; break;
-        case NET_AUTH: r = LED_LEVEL; on = fast; break;
-        default: r = LED_LEVEL; g = LED_LEVEL / 3; break;
+        case NET_NO_AP: count = 1; break;
+        case NET_AUTH: count = 1; fast = true; break;
+        default: count = t - since >= PROBLEM_AFTER_MS ? 1 : 0; break;
         }
     } else {
         switch (link_problem()) {
-        case LINK_UNREACHABLE: r = LED_LEVEL; g = LED_LEVEL; on = fast; break;
-        case LINK_REJECTED: r = LED_LEVEL; g = LED_LEVEL; on = twice; break;
-        case LINK_NO_MEMORY: r = g = b = LED_LEVEL; break;
-        default: r = LED_LEVEL; g = LED_LEVEL; break;
+        case LINK_UNREACHABLE: count = 2; break;
+        case LINK_REJECTED: count = 3; fast = true; break;
+        case LINK_NO_MEMORY: count = 4; break;
+        default: count = t - since >= PROBLEM_AFTER_MS ? 2 : 0; break;
         }
     }
-    if (on) {
-        board_led_fill(r, g, b);
-    } else {
-        board_led_fill(0, 0, 0);
+    if (count == 0) { // verbindet gerade: weißer Lauf-Punkt
+        int pos = (int)((t / 200) % BOARD_LED_COUNT);
+        for (int i = 0; i < BOARD_LED_COUNT; i++) {
+            uint8_t v = i == pos ? LED_LEVEL / 3 : 0;
+            board_led_set(i, v, v, v);
+        }
+        board_led_show();
+        return;
     }
+    bool on = fast ? (t / 150) % 2 == 0 : (t / 700) % 2 == 0; // schnell 0,15 s, langsam 0,7 s an/aus
+    for (int i = 0; i < BOARD_LED_COUNT; i++) {
+        board_led_set(i, on && i < count ? LED_LEVEL : 0, 0, 0);
+    }
+    board_led_show();
+}
+
+// Timer-Countdown: anfangs leuchtet der ganze Ring, nach je 1/7 der Zeit geht eine LED aus. Die gerade ablaufende
+// LED wird dabei langsam dunkler, so sieht man auch bei kurzen Timern, dass es läuft. Fertig: der Ring blinkt (ringing).
+// Liefert false, wenn kein Timer läuft.
+static bool show_timer(int64_t t, uint8_t r, uint8_t g, uint8_t b)
+{
+    int64_t end = s_timer_end, total = s_timer_total;
+    if (end == 0 || total <= 0 || t >= end) {
+        return false;
+    }
+    int64_t left = end - t;
+    int64_t scaled = left * BOARD_LED_COUNT; // in Einheiten von total
+    int full = (int)(scaled / total);        // ganz leuchtende LEDs
+    int part = (int)((scaled % total) * 100 / total); // Rest der nächsten LED in %
+    for (int i = 0; i < BOARD_LED_COUNT; i++) {
+        int pct = i < full ? 100 : (i == full ? part : 0);
+        if (pct > 0 && pct < 15) {
+            pct = 15; // die letzte LED bleibt sichtbar, bis die Zeit um ist
+        }
+        board_led_set(i, (uint8_t)(r * pct / 100), (uint8_t)(g * pct / 100), (uint8_t)(b * pct / 100));
+    }
+    board_led_show();
+    return true;
 }
 
 static void leds_update(void)
 {
+    static int64_t offline_since;
     int64_t t = now_ms();
+    bool online = net_connected() && link_connected();
+    if (online || offline_since == 0) {
+        offline_since = t;
+    }
     if (t < s_show_volume_until) {
         int lit = (s_volume * BOARD_LED_COUNT + 50) / 100;
         for (int i = 0; i < BOARD_LED_COUNT; i++) {
@@ -298,12 +353,8 @@ static void leds_update(void)
         board_led_show();
         return;
     }
-    if (!net_connected() || !link_connected()) {
-        show_problem(t);
-        return;
-    }
-    if (s_muted) {
-        board_led_fill(LED_LEVEL / 2, 0, 0);
+    if (!online) {
+        show_problem(t, offline_since);
         return;
     }
     server_state_t st = s_state;
@@ -317,9 +368,13 @@ static void leds_update(void)
         int phase = (t / 20) % 100;
         int v = phase < 50 ? phase : 100 - phase;
         board_led_fill(0, (uint8_t)(LED_LEVEL / 4 + v * LED_LEVEL / 70), 0);
-    } else if (st != ST_IDLE && s_speech) { // blau: der Server hört gerade Sprechen
+    } else if (st != ST_IDLE && st != ST_MUTED && s_speech) { // blau: der Server hört gerade Sprechen
         board_led_fill(0, 0, LED_LEVEL);
-    } else {
+    } else if (s_muted) { // gelb: stumm (läuft ein Timer, zählt er in Gelb herunter)
+        if (!show_timer(t, LED_LEVEL / 2, LED_LEVEL / 2, 0)) {
+            board_led_fill(LED_LEVEL / 3, LED_LEVEL / 3, 0);
+        }
+    } else if (!show_timer(t, 0, LED_LEVEL, LED_LEVEL)) { // türkis: Timer läuft
         board_led_fill(0, 0, 0);
     }
 }
@@ -358,7 +413,9 @@ void app_main(void)
     }
     ESP_LOGI(TAG, "Board %s, Wake-Word: %s", settings_board_id(), audio_in_wake_name());
 
-    board_led_fill(LED_LEVEL, LED_LEVEL / 3, 0);
+    board_led_fill(0, 0, 0);
+    board_led_set(0, LED_LEVEL / 3, LED_LEVEL / 3, LED_LEVEL / 3); // weiß: verbindet (rot nur bei Fehlern)
+    board_led_show();
     bool ok = net_connect(&s, settings_flag("wifi_ok") ? 15000 : FIRST_WIFI_WAIT_MS);
     if (ok) {
         settings_set_flag("wifi_ok", true);
