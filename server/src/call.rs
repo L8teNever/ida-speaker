@@ -54,6 +54,11 @@ pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
         .collect();
     // Name in der Spotify-App (leer, solange Spotify hier nicht verbunden ist): dann steuert IDA dieses Gerät
     // oneshot: ein Wake-Word = ein Befehl. IDA begrüßt nicht, führt aus, antwortet kurz und legt auf.
+    // music_playing: Spotify spielt hier gerade – „lauter/leiser“ meint dann zuerst die Musik, nicht den ganzen Raum.
+    let music_playing = {
+        let sp = room.spotify.lock().unwrap();
+        sp.running && sp.playing
+    };
     serde_json::json!({
         "prompt": prompt,
         "smart_home": s.smart_home,
@@ -61,6 +66,7 @@ pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
         "spotify": room.spotify_name(),
         "timers": timers,
         "volume": room.cfg().volume,
+        "music_playing": music_playing,
     })
 }
 
