@@ -58,8 +58,18 @@ Welche Taste wo sitzt, ist aus dem Waveshare-Beispiel übernommen und am Gerät 
 LED-Ring: aus = wartet aufs Wort oder niemand spricht · blau = hört dich gerade sprechen · orange kreisend = IDA denkt nach (ab 0.4.7) · grün pulsierend = IDA spricht ·
 gelb = stumm · lila = Setup · weiße Balken = Lautstärke · weißer Lauf-Punkt = verbindet gerade.
 
-Timer: Läuft ein Timer, leuchtet der Ring türkis und geht herunter, anfangs alle 7 LEDs, nach je 1/7 der Zeit eine
-weniger (die gerade ablaufende wird langsam dunkler). Stumm zählt er in Gelb herunter. Ist er fertig, blinkt der ganze
+Auto-Lautstärke (ab 0.4.8): Das Board misst, wie laut du sprichst, und schließt daraus grob auf die Entfernung. Sprichst
+du leise oder aus der Ferne, antwortet IDA lauter (bis ×1,5 deiner eingestellten Lautstärke), stehst du nah oder sprichst
+laut, leiser (bis ×0,6). Nach dem Gespräch gilt wieder die eingestellte Lautstärke. Referenz und Grenzen stehen als
+`VOICE_*` oben in `main/main.c`.
+
+Laute Umgebung (ab 0.4.8): Läuft im Raum eine Unterhaltung oder woanders Musik, erkennt das Board das im Leerlauf und
+macht das Wake-Wort für diese Zeit empfindlicher (wie bei Musik vom Board selbst, drei Stufen). Wird es wieder ruhig,
+gilt die normale Empfindlichkeit. Schwellen: `NOISE_*` oben in `main/audio_in.c`.
+
+Timer: Läuft ein Timer, dreht sich ein türkiser Bogen um den Ring. Anfangs ist er fast der ganze Ring und dreht sich
+ganz langsam, mit der Zeit wird er kürzer und schneller, zum Schluss rast nur noch eine einzelne LED herum. Stumm zählt
+er in Gelb herunter. Ist er fertig, blinkt der ganze
 Ring türkis, bis man ihn ausmacht („Computer“ oder eine Taste, danach sagt das Board „Wecker ist aus.“ bzw.
 „Timer ist aus.“). Wecker zeigen keinen Countdown, sie blinken nur beim Klingeln.
 

@@ -76,10 +76,19 @@ static void feed_task(void *arg)
     }
 }
 
+// Umgebungslärm im Leerlauf (RMS des gefilterten Signals, 16 Bit): ab NOISE_ON gilt es als laut, unter NOISE_OFF wieder ruhig.
+// Die Werte sind geschätzt; die Logzeile „Umgebung laut“ zeigt, wo dein Raum liegt.
+#define NOISE_ON_RMS 350.0f
+#define NOISE_OFF_RMS 200.0f
+#define NOISE_CLIP_RMS 1500.0f
+#define NOISE_ALPHA 0.02f // ca. 1,5 s Mittelung bei 32-ms-Blöcken
+
 static void fetch_task(void *arg)
 {
     bool paused = false;
     bool music = false;
+    bool noisy = false;
+    float noise_ema = 0;
     for (;;) {
         afe_fetch_result_t *res = s_afe->fetch(s_data);
         if (!res || res->ret_value == ESP_FAIL) {
@@ -98,9 +107,32 @@ static void fetch_task(void *arg)
         }
         // Läuft Musik, ist die Stimme trotz Echo-Filter schwächer: Wake-Word dann empfindlicher
         bool playing = player_active();
-        if (playing != music) {
-            wake_set_music(playing);
-            music = playing;
+        // Laufen im Raum Gespräche oder Musik von woanders (gemessen am gefilterten Signal im Leerlauf), gilt dasselbe:
+        // Stimme geht im Lärm unter, also Wake-Wort empfindlicher. Mit Hysterese, damit es nicht hin- und herspringt.
+        if (!s_streaming && !playing && res->data_size > 0) {
+            const int16_t *d = res->data;
+            int n = res->data_size / sizeof(int16_t);
+            double sq = 0;
+            for (int i = 0; i < n; i++) {
+                sq += (double)d[i] * d[i];
+            }
+            float rms = (float)sqrt(sq / n);
+            if (rms > NOISE_CLIP_RMS) {
+                rms = NOISE_CLIP_RMS; // dein „Hey Stella“ selbst soll den Mittelwert nicht hochziehen
+            }
+            noise_ema += NOISE_ALPHA * (rms - noise_ema);
+            if (!noisy && noise_ema > NOISE_ON_RMS) {
+                noisy = true;
+                ESP_LOGI(TAG, "Umgebung laut (rms %.0f): Wake-Wort empfindlicher", noise_ema);
+            } else if (noisy && noise_ema < NOISE_OFF_RMS) {
+                noisy = false;
+                ESP_LOGI(TAG, "Umgebung wieder ruhig (rms %.0f)", noise_ema);
+            }
+        }
+        bool boost = playing || noisy;
+        if (boost != music) {
+            wake_set_music(boost);
+            music = boost;
         }
         {
             const int16_t *d = res->data;

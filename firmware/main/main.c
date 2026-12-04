@@ -3,6 +3,7 @@
 // Ablauf: WLAN → WebSocket zum Server → auf das Wake-Word hören. Nach dem Wort (oder der mittleren Taste)
 // geht das echo-gefilterte Mikrofon zum Server, bis der Server "idle" meldet. Die Antwort kommt als PCM
 // zurück und wird abgespielt. Gesprächslogik, Timer und Einstellungen liegen alle auf dem Server.
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "audio_in.h"
@@ -28,6 +29,12 @@ static const char *TAG = "ida";
 #define SETUP_PRESS_MS 8000     // Mitte sehr lang: Setup-Hotspot
 #define FIRST_WIFI_WAIT_MS 120000 // neue Einstellungen, WLAN klappt nicht: zurück ins Setup
 #define LED_LEVEL 40
+// Auto-Lautstärke (siehe voice_gain): Referenz-Sprechlautstärke, ab der nichts geändert wird, und Grenzen des Faktors
+#define VOICE_REF_RMS 1500.0f
+#define VOICE_MIN_RMS 250
+#define VOICE_MIN_BLOCKS 10
+#define VOICE_GAIN_MIN 0.6f
+#define VOICE_GAIN_MAX 1.5f
 #define WIFI_KICK_MS 45000       // so lange ohne WLAN: Verbindung neu anstoßen
 #define OFFLINE_RESTART_MS 180000 // so lange ohne Server: Board neu starten (letzte Rettung, alles kommt vom Server)
 #define PROBLEM_AFTER_MS 15000   // so lange „verbindet“ ohne Erfolg: als Fehler (rot) zeigen
@@ -38,6 +45,9 @@ static volatile server_state_t s_state = ST_IDLE;
 static volatile bool s_muted;
 static volatile int64_t s_local_wake_until;
 static volatile int s_volume = 70;
+// Auto-Lautstärke: Wie laut du sprichst, verrät grob die Entfernung. Leise/weit weg → IDA lauter, nah/laut → leiser.
+static volatile uint32_t s_voice_sum;   // Summe der Block-RMS-Werte deiner Sprache in diesem Satz
+static volatile uint32_t s_voice_count; // Anzahl dieser Blöcke (je 20 ms)
 static volatile int64_t s_show_volume_until;
 static volatile bool s_speech; // Server erkennt gerade Sprechen (Pegel über seiner Schwelle)
 static volatile bool s_heard;  // in diesem Gespräch wurde Sprechen erkannt, die Antwort kommt noch (= IDA denkt nach)
@@ -78,8 +88,51 @@ static void on_wake(void)
 }
 
 // Mikrofon in 20-ms-Blöcken (320 Samples) zum Server, wie im Protokoll beschrieben (die AFE liefert 32-ms-Blöcke)
+static void voice_measure(const int16_t *pcm, size_t samples)
+{
+    if (samples == 0 || s_state == ST_TALKING) { // IDAs Antwort (Echo-Reste) nicht mitmessen
+        return;
+    }
+    uint64_t sq = 0;
+    for (size_t i = 0; i < samples; i++) {
+        sq += (int32_t)pcm[i] * pcm[i];
+    }
+    uint32_t rms = (uint32_t)sqrtf((float)sq / (float)samples);
+    if (rms >= VOICE_MIN_RMS) { // nur Sprache, kein Rauschen
+        s_voice_sum += rms;
+        s_voice_count++;
+    }
+}
+
+// Lautstärke-Faktor aus deiner Sprechlautstärke, 1.0 = normal. Leise gesprochen (weit weg) → größer.
+static float voice_gain(void)
+{
+    uint32_t n = s_voice_count;
+    if (n < VOICE_MIN_BLOCKS) {
+        return 1.0f;
+    }
+    float rms = (float)s_voice_sum / (float)n;
+    float g = powf(VOICE_REF_RMS / rms, 0.6f);
+    return g < VOICE_GAIN_MIN ? VOICE_GAIN_MIN : (g > VOICE_GAIN_MAX ? VOICE_GAIN_MAX : g);
+}
+
+static void apply_auto_volume(bool talking)
+{
+    int v = s_volume;
+    if (talking) {
+        float g = voice_gain();
+        v = (int)(s_volume * g + 0.5f);
+        ESP_LOGI(TAG, "Auto-Lautstärke: Stimme rms %u (%u Blöcke) -> Faktor %.2f, Lautstärke %d",
+                 s_voice_count ? (unsigned)(s_voice_sum / s_voice_count) : 0, (unsigned)s_voice_count, g, v);
+        s_voice_sum = 0;
+        s_voice_count = 0;
+    }
+    board_set_volume(v < 0 ? 0 : (v > 100 ? 100 : v));
+}
+
 static void on_mic(const int16_t *pcm, size_t samples)
 {
+    voice_measure(pcm, samples);
     static int16_t block[BOARD_RATE / 50];
     static size_t fill;
     while (samples > 0) {
@@ -141,6 +194,9 @@ static void on_text(const char *json, size_t len)
                 n = ST_TALKING;
             } else if (strcmp(st, "ringing") == 0) {
                 n = ST_RINGING; // Wecker/Timer: Wake-Word bleibt an, Mikrofon zu (wie idle)
+            }
+            if (n != s_state) {
+                apply_auto_volume(n == ST_TALKING);
             }
             s_state = n;
             if (n != ST_CONNECTING && n != ST_LISTENING) {
@@ -320,25 +376,52 @@ static void show_problem(int64_t t, int64_t since)
     board_led_show();
 }
 
-// Timer-Countdown: anfangs leuchtet der ganze Ring, nach je 1/7 der Zeit geht eine LED aus. Die gerade ablaufende
-// LED wird dabei langsam dunkler, so sieht man auch bei kurzen Timern, dass es läuft. Fertig: der Ring blinkt (ringing).
+// Timer-Countdown: ein leuchtender Bogen dreht sich um den Ring. Anfangs ist er fast der ganze Ring und dreht sich
+// ganz langsam, mit der ablaufenden Zeit wird er kürzer und schneller. Zum Schluss dreht sich nur noch eine einzige
+// LED sehr schnell. Der Bogen hat weiche Kanten (Helligkeit je nach Überdeckung der LED).
 // Liefert false, wenn kein Timer läuft.
 static bool show_timer(int64_t t, uint8_t r, uint8_t g, uint8_t b)
 {
+    static int64_t last_t;
+    static float phase; // Kopf des Bogens in LED-Einheiten (0..BOARD_LED_COUNT)
     int64_t end = s_timer_end, total = s_timer_total;
     if (end == 0 || total <= 0 || t >= end) {
+        last_t = 0;
         return false;
     }
-    int64_t left = end - t;
-    int64_t scaled = left * BOARD_LED_COUNT; // in Einheiten von total
-    int full = (int)(scaled / total);        // ganz leuchtende LEDs
-    int part = (int)((scaled % total) * 100 / total); // Rest der nächsten LED in %
+    float frac = (float)(end - t) / (float)total; // Restzeit 1..0
+    if (frac > 1.0f) {
+        frac = 1.0f;
+    }
+    float dt = last_t ? (float)(t - last_t) / 1000.0f : 0.0f;
+    last_t = t;
+    float inv = 1.0f - frac;
+    float rps = 0.12f + 1.6f * inv * inv * inv; // Umdrehungen pro Sekunde
+    if (frac < 0.15f) {
+        rps += 3.5f * (0.15f - frac) / 0.15f;      // ganz am Ende: eine LED rast herum
+    }
+    phase += rps * dt * BOARD_LED_COUNT;
+    while (phase >= BOARD_LED_COUNT) {
+        phase -= BOARD_LED_COUNT;
+    }
+    float len = frac * BOARD_LED_COUNT; // Länge des Bogens in LEDs, mindestens eine
+    if (len < 1.0f) {
+        len = 1.0f;
+    }
     for (int i = 0; i < BOARD_LED_COUNT; i++) {
-        int pct = i < full ? 100 : (i == full ? part : 0);
-        if (pct > 0 && pct < 15) {
-            pct = 15; // die letzte LED bleibt sichtbar, bis die Zeit um ist
+        float d = phase - ((float)i + 0.5f) + 0.5f; // Abstand hinter dem Kopf
+        while (d < 0) {
+            d += BOARD_LED_COUNT;
         }
-        board_led_set(i, (uint8_t)(r * pct / 100), (uint8_t)(g * pct / 100), (uint8_t)(b * pct / 100));
+        while (d >= BOARD_LED_COUNT) {
+            d -= BOARD_LED_COUNT;
+        }
+        d -= 0.5f;
+        float tail = len - d + 0.5f;  // Ende des Bogens
+        float head = d + 0.5f;        // Anfang des Bogens
+        float v = tail < head ? tail : head;
+        v = v < 0 ? 0 : (v > 1 ? 1 : v);
+        board_led_set(i, (uint8_t)(r * v), (uint8_t)(g * v), (uint8_t)(b * v));
     }
     board_led_show();
     return true;
