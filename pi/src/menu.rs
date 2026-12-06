@@ -1,4 +1,4 @@
-//! Einstellungen direkt am Display: Antippen links unten öffnet das Menü. Zeigt dasselbe wie die Übersicht der
+//! Einstellungen direkt am Display: Antippen links unten öffnet das Menü (rechts oben/unten: lauter/leiser, main.rs). Zeigt dasselbe wie die Übersicht der
 //! Verwaltungsseite und kann WLAN wählen (mit Bildschirmtastatur), den Raum ändern, Station und Board aktualisieren
 //! und den Pi neu starten. Das Menü selbst rechnet nur (Seiten, Knöpfe, Tastatur); was ein Knopf auslöst,
 //! erledigt main.rs (`Action`).
@@ -14,6 +14,23 @@ pub const CORNER: f32 = 120.0;
 /// Liegt das Antippen in der Ecke links unten?
 pub fn in_corner(h: usize, x: f32, y: f32) -> bool {
     x < CORNER && y > h as f32 - CORNER
+}
+
+/// Ecken rechts oben (lauter) und rechts unten (leiser), Pixel. Kleiner als die Menü-Ecke, damit der
+/// Weiter-Knopf auf dem Spotify-Screen frei bleibt.
+pub const VOL_CORNER: f32 = 100.0;
+
+/// Lautstärke-Ecke rechts: `Some(+1)` oben (lauter), `Some(-1)` unten (leiser)
+pub fn volume_corner(w: usize, h: usize, x: f32, y: f32) -> Option<i32> {
+    if x <= w as f32 - VOL_CORNER {
+        None
+    } else if y < VOL_CORNER {
+        Some(1)
+    } else if y > h as f32 - VOL_CORNER {
+        Some(-1)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -435,6 +452,11 @@ mod tests {
         assert!(in_corner(480, 20.0, 460.0));
         assert!(!in_corner(480, 400.0, 460.0));
         assert!(!in_corner(480, 20.0, 100.0));
+        assert_eq!(volume_corner(800, 480, 780.0, 20.0), Some(1));
+        assert_eq!(volume_corner(800, 480, 780.0, 460.0), Some(-1));
+        assert_eq!(volume_corner(800, 480, 780.0, 240.0), None);
+        assert_eq!(volume_corner(800, 480, 20.0, 20.0), None);
+        assert_eq!(volume_corner(800, 480, 20.0, 460.0), None, "links unten bleibt das Menü");
     }
 
     #[test]

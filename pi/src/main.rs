@@ -185,6 +185,7 @@ async fn load_cover(app: App, url: String) {
 /// Antippen: nachts weckt es das Display (5 Minuten); auf dem Spotify-Screen bedienen die Knöpfe Spotify.
 /// `was_on` = Display leuchtete schon (sonst weckt der Tipp nur und drückt keinen Knopf).
 /// Links unten öffnet das Einstellungsmenü; ist es offen, gehen alle Tipps dorthin (Ergebnis: was zu tun ist).
+/// Rechts oben lauter, rechts unten leiser (Lautstärke des Raums, auf jedem Screen, wie die Tasten am Board).
 fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: bool) -> menu::Action {
     let now = Instant::now();
     let mut a = app.lock().unwrap();
@@ -205,6 +206,12 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     if menu::in_corner(h, tap.x, tap.y) {
         tracing::info!("Display: Einstellungen");
         a.menu = Some(menu::Menu::new(now));
+        return menu::Action::None;
+    }
+    if let Some(dir) = menu::volume_corner(w, h, tap.x, tap.y) {
+        let action = if dir > 0 { "volume_up" } else { "volume_down" };
+        tracing::info!("Display: {action}");
+        usb::send_up(&json!({"type": "button", "action": action}));
         return menu::Action::None;
     }
     let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else { return menu::Action::None };
@@ -803,6 +810,9 @@ mod tests {
         assert_eq!(got.position(now + Duration::from_secs(999)), 200_000, "nie über das Ende");
         // nachts, Display aus: der erste Tipp weckt nur, drückt keinen Knopf
         let l = screen::layout(800, 480);
+        for bx in l.btn_x {
+            assert_eq!(menu::volume_corner(800, 480, bx, l.btn_y), None, "Knöpfe liegen nicht in den Lautstärke-Ecken");
+        }
         let tap = touch::Tap { x: l.btn_x[1], y: l.btn_y };
         on_tap(&app, tap, 800, 480, false, true);
         {
@@ -812,6 +822,10 @@ mod tests {
         }
         on_tap(&app, tap, 800, 480, true, true);
         assert!(!app.lock().unwrap().media.as_ref().unwrap().playing, "zweiter Tipp: Pause");
+        // Ecken rechts: Lautstärke, kein Spotify-Knopf
+        on_tap(&app, touch::Tap { x: 790.0, y: 470.0 }, 800, 480, true, true);
+        on_tap(&app, touch::Tap { x: 790.0, y: 10.0 }, 800, 480, true, true);
+        assert!(!app.lock().unwrap().media.as_ref().unwrap().playing, "Lautstärke-Ecken schalten nicht um");
         // pausiert bleibt der Screen eine Weile, dann wieder die Uhr
         let mut p = app.lock().unwrap().media.clone().unwrap();
         assert!(media_shown(&p, now + Duration::from_secs(60)));
