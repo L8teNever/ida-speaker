@@ -65,6 +65,10 @@ struct Inner {
     status: Value,
     /// Seiten am Display (Uhr, Timer, Spotify) und Wischen dazwischen
     pager: pages::Pager,
+    /// Lautstärke des Raums 0..100 (mitgelesen vom Server: `welcome`, `volume`)
+    volume: Option<u32>,
+    /// zuletzt geändert (Anzeige oben, solange es frisch ist)
+    volume_at: Option<Instant>,
 }
 
 /// Spotify im Raum, wie der Server es meldet
@@ -97,6 +101,25 @@ const NIGHT_TO: u32 = 7;
 const TOUCH_ON: Duration = Duration::from_secs(5 * 60);
 /// Pausiert bleibt der Spotify-Screen noch so lange stehen
 const MEDIA_PAUSED_KEEP: Duration = Duration::from_secs(10 * 60);
+/// Lautstärke-Anzeige oben: so lange nach der letzten Änderung sichtbar, Ein- und Ausblenden in ms
+const VOLUME_SHOW: Duration = Duration::from_millis(2000);
+const VOLUME_FADE_IN: f32 = 160.0;
+const VOLUME_FADE_OUT: f32 = 300.0;
+
+/// Deckkraft der Lautstärke-Anzeige `since` nach der letzten Änderung (0 = weg)
+fn volume_alpha(since: Duration) -> f32 {
+    let ms = since.as_secs_f32() * 1000.0;
+    let end = VOLUME_SHOW.as_secs_f32() * 1000.0;
+    if ms >= end {
+        0.0
+    } else if ms < VOLUME_FADE_IN {
+        ms / VOLUME_FADE_IN
+    } else if ms > end - VOLUME_FADE_OUT {
+        (end - ms) / VOLUME_FADE_OUT
+    } else {
+        1.0
+    }
+}
 
 fn is_night(hour: u32) -> bool {
     hour >= NIGHT_FROM || hour < NIGHT_TO
@@ -142,6 +165,18 @@ fn on_station_msg(app: &App, v: &Value) {
                 }
             }
             a.media = Some(m);
+        }
+        // Lautstärke: `volume` zeigt die Anzeige oben, `welcome` (beim Verbinden) merkt sich nur den Wert
+        Some(t @ ("volume" | "welcome")) => {
+            let val = if t == "volume" { v["value"].as_u64() } else { v["volume"].as_u64() };
+            if let Some(val) = val {
+                let mut a = app.lock().unwrap();
+                let val = val.min(100) as u32;
+                if t == "volume" {
+                    a.volume_at = Some(now); // kommt nur bei Änderung (Tasten, Ecken, IDA, Website)
+                }
+                a.volume = Some(val);
+            }
         }
         Some("display") => {
             let until = v["until"].as_u64().unwrap_or(0);
@@ -216,6 +251,11 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     if let Some(dir) = menu::volume_corner(w, h, tap.x, tap.y) {
         let action = if dir > 0 { "volume_up" } else { "volume_down" };
         tracing::info!("Display: {action}");
+        // sofort anzeigen (wie der Server rechnet: ±10), die Bestätigung kommt gleich hinterher
+        if let Some(v) = a.volume {
+            a.volume = Some((v as i32 + 10 * dir).clamp(0, 100) as u32);
+            a.volume_at = Some(now);
+        }
         usb::send_up(&json!({"type": "button", "action": action}));
         return menu::Action::None;
     }
@@ -477,6 +517,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut was_animating = true;
         let mut dirty = true;
         let mut lit = true;
+        let (mut hud_val, mut hud_shown) = (0.0f32, false);
         loop {
             let now = Instant::now();
             let t = start.elapsed().as_millis() as u64;
@@ -512,6 +553,10 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
+            let (vol, vol_a) = {
+                let a = app.lock().unwrap();
+                (a.volume.unwrap_or(0) as f32, a.volume_at.map(|at| volume_alpha(now.saturating_duration_since(at))).unwrap_or(0.0))
+            };
             let (cur, hint, media, cover, on) = {
                 let mut a = app.lock().unwrap();
                 if a.ai_until.is_some_and(|u| u <= unix_now()) {
@@ -564,7 +609,11 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     clock: &hhmm,
                 });
             }
-            let animating = mode != screen::Mode::Idle || timer.is_some();
+            // Lautstärke-Anzeige: Balken gleitet zum neuen Wert
+            // (ausgeblendet folgt er dem Wert, damit er beim Einblenden vom alten Stand losgleitet)
+            hud_val = if vol_a > 0.0 && hud_shown { hud_val + (vol - hud_val) * 0.35 } else if vol_a > 0.0 { hud_val } else { vol };
+            hud_shown = vol_a > 0.0;
+            let animating = mode != screen::Mode::Idle || timer.is_some() || hud_shown;
             if dirty || sliding || animating || was_animating || r.key != "pages" {
                 let shown: Vec<&screen::Renderer> = list
                     .iter()
@@ -577,6 +626,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 r.compose(&shown, pos);
                 r.glow(mode, t, level, timer);
                 r.dots(list.len(), pos);
+                r.volume_hud(hud_val, vol_a);
                 fb.blit(&r.buf, r.w, r.h);
                 dirty = false;
             }
@@ -902,5 +952,34 @@ mod tests {
         on_station_msg(&app, &json!({"type": "display", "until": 0}));
         let a = app.lock().unwrap();
         assert!(a.ai_until.is_none() && a.touch_until.is_none());
+    }
+
+    #[test]
+    fn lautstaerke_anzeige() {
+        let app: App = Arc::new(Mutex::new(Inner::default()));
+        // welcome merkt sich den Wert, zeigt aber nichts
+        on_station_msg(&app, &json!({"type": "welcome", "room": "simon", "volume": 40}));
+        {
+            let a = app.lock().unwrap();
+            assert_eq!(a.volume, Some(40));
+            assert!(a.volume_at.is_none());
+        }
+        // Ecke rechts oben: sofort +10 und Anzeige an
+        on_tap(&app, touch::Tap { x: 790.0, y: 10.0 }, 800, 480, true, false);
+        {
+            let a = app.lock().unwrap();
+            assert_eq!(a.volume, Some(50));
+            assert!(a.volume_at.is_some());
+        }
+        // Bestätigung bzw. Änderung von woanders (IDA, Board-Taste)
+        on_station_msg(&app, &json!({"type": "volume", "value": 100}));
+        on_tap(&app, touch::Tap { x: 790.0, y: 10.0 }, 800, 480, true, false);
+        assert_eq!(app.lock().unwrap().volume, Some(100), "nie über 100");
+        // Ein- und Ausblenden
+        assert_eq!(volume_alpha(Duration::ZERO), 0.0);
+        assert!(volume_alpha(Duration::from_millis(80)) > 0.3);
+        assert_eq!(volume_alpha(Duration::from_millis(1000)), 1.0);
+        assert!(volume_alpha(Duration::from_millis(1900)) < 0.5);
+        assert_eq!(volume_alpha(VOLUME_SHOW), 0.0);
     }
 }

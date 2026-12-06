@@ -171,6 +171,8 @@ pub struct Renderer {
     /// Was die Mitte gerade zeigt (nur bei Änderung neu zeichnen)
     pub(crate) key: String,
     pub(crate) from_menu: bool, // zuletzt war das Menü zu sehen (beim nächsten Bild alles löschen)
+    /// Deckkraft für alles, was gerade gezeichnet wird (Ein-/Ausblenden der Lautstärke-Anzeige), sonst 1
+    fade: f32,
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -224,7 +226,7 @@ impl Renderer {
                 }
             }
         }
-        Renderer { w, h, buf: vec![0; w * h], band, font, text_font, media_font, key: String::new(), from_menu: false }
+        Renderer { w, h, buf: vec![0; w * h], band, font, text_font, media_font, key: String::new(), from_menu: false, fade: 1.0 }
     }
 
     fn text_width(font: &fontdue::Font, s: &str, px: f32, mono: bool) -> f32 {
@@ -317,7 +319,7 @@ impl Renderer {
         if a <= 0.0 || x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
             return;
         }
-        let a = a.min(1.0);
+        let a = (a * self.fade).min(1.0);
         let p = &mut self.buf[y as usize * self.w + x as usize];
         let mix = |sh: u32| -> u32 {
             let (o, n) = ((*p >> sh) & 0xff, (color >> sh) & 0xff);
@@ -568,6 +570,58 @@ impl Renderer {
             let g = (0x60 as f32 + (0xff - 0x60) as f32 * k) as u32;
             self.fill_rrect(x, y - r, *dw, 2.0 * r, r, g << 16 | g << 8 | g);
             x += dw + gap;
+        }
+    }
+
+    /// Lautstärke-Anzeige oben in der Mitte (über allem, nach `glow` und `dots`): dunkle Pille mit Lautsprecher,
+    /// Balken und Prozentzahl. `value` 0..100 (darf zwischen zwei Werten gleiten), `a` 0..1 = Ein-/Ausblenden
+    /// (rutscht dabei ein Stück von oben herein).
+    pub fn volume_hud(&mut self, value: f32, a: f32) {
+        let a = a.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let v = value.clamp(0.0, 100.0);
+        let (pw, ph) = (380.0, 60.0);
+        let ease = 1.0 - (1.0 - a) * (1.0 - a);
+        let (x, y) = ((self.w as f32 - pw) / 2.0, 20.0 - 16.0 * (1.0 - ease));
+        // Hintergrund leicht durchscheinend, Rand einen Hauch heller (hebt sich auch über Schwarz ab)
+        self.fade = a * 0.94;
+        self.fill_rrect(x - 1.0, y - 1.0, pw + 2.0, ph + 2.0, ph / 2.0 + 1.0, 0x3a3a3c);
+        self.fill_rrect(x, y, pw, ph, ph / 2.0, 0x1c1c1e);
+        self.fade = a;
+        // Lautsprecher: Kästchen und Trichter, dazu bis zu zwei Wellen je nach Lautstärke
+        let (ix, cy) = (x + 26.0, y + ph / 2.0);
+        let icon = if v < 0.5 { 0x8a8a8a } else { 0xffffff };
+        self.fill_rrect(ix, cy - 7.0, 9.0, 14.0, 2.0, icon);
+        self.fill_tri([(ix + 6.0, cy - 7.0), (ix + 19.0, cy - 15.0), (ix + 19.0, cy + 15.0)], icon);
+        self.fill_tri([(ix + 6.0, cy - 7.0), (ix + 19.0, cy + 15.0), (ix + 6.0, cy + 7.0)], icon);
+        let waves = if v < 0.5 { 0 } else if v < 50.0 { 1 } else { 2 };
+        for i in 0..waves {
+            self.ring_arc(ix + 19.0, cy, 8.0 + 8.0 * i as f32, 2.6, icon);
+        }
+        // Balken
+        let (bx, bw, bh) = (x + 74.0, pw - 74.0 - 76.0, 8.0);
+        self.fill_rrect(bx, cy - bh / 2.0, bw, bh, bh / 2.0, 0x3a3a3c);
+        if v > 0.0 {
+            self.fill_rrect(bx, cy - bh / 2.0, (bw * v / 100.0).max(bh), bh, bh / 2.0, 0xffffff);
+        }
+        self.text(&format!("{}", v.round() as u32), 24.0, x + pw - 26.0, cy + 9.0, 0xffffff, 2, 60.0);
+        self.fade = 1.0;
+    }
+
+    /// Bogen (rechte Hälfte eines Rings um cx/cy, ±45°) mit weicher Kante, für die Schallwellen
+    fn ring_arc(&mut self, cx: f32, cy: f32, r: f32, thick: f32, color: u32) {
+        let ext = r + thick;
+        for py in (cy - ext).floor() as i32..(cy + ext).ceil() as i32 {
+            for px in cx.floor() as i32..(cx + ext).ceil() as i32 {
+                let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                if dx <= 0.0 || dy.abs() > dx * 1.1 {
+                    continue;
+                }
+                let d = ((dx * dx + dy * dy).sqrt() - r).abs();
+                self.blend(px, py, color, (thick / 2.0 + 0.5 - d).clamp(0.0, 1.0));
+            }
         }
     }
 
@@ -919,6 +973,32 @@ mod tests {
                 assert_eq!(out.buf[y * w + x - w / 2], clock.buf[y * w + x]);
             }
         }
+    }
+
+    /// Lautstärke-Anzeige über der Uhr: halb eingeblendet, ganz, leise/stumm; nachher wieder volle Deckkraft
+    #[test]
+    fn lautstaerke_anzeige() {
+        let (w, h) = (800, 480);
+        let mut clock = Renderer::new(w, h);
+        clock.set_clock("14:07", "", 255);
+        let mut out = Renderer::new(w, h);
+        for (name, v, a) in [("70", 70.0, 1.0), ("halb", 40.0, 0.5), ("0", 0.0, 1.0), ("100", 100.0, 1.0)] {
+            out.compose(&[&clock], 0.0);
+            out.glow(Mode::Idle, 0, 100, None);
+            out.volume_hud(v, a);
+            if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                dump(&out, &format!("{dir}/laut-{name}.ppm"));
+            }
+        }
+        // ganz eingeblendet: Pille oben in der Mitte ist dunkelgrau, Balken bei 100 % ganz weiß
+        let mid = |x: usize, y: usize| out.buf[y * w + x];
+        assert_eq!(mid(400, 50) & 0xff, 0xff, "Balken voll");
+        assert!((mid(230, 30) & 0xff) < 0x40, "Hintergrund der Pille dunkel");
+        assert_eq!(mid(400, 300), clock.buf[300 * w + 400], "Rest des Bildes unberührt");
+        assert_eq!(out.fade, 1.0);
+        let before = out.buf.clone();
+        out.volume_hud(50.0, 0.0);
+        assert_eq!(out.buf, before, "ausgeblendet: nichts gezeichnet");
     }
 
     fn dump(r: &Renderer, path: &str) {

@@ -49,13 +49,18 @@ pub trait Io: Send + Sync + 'static {
     fn board_restarts(&self) -> u64;
     /// Wartende Wiedergabe zum Board verwerfen
     fn clear_pcm(&self);
-    /// Nachricht vom Server für die Station selbst (`media`, `display`); geht nicht weiter ans Board
+    /// Nachricht vom Server für die Station selbst (`media`, `display`; `volume`/`welcome` nur mitgelesen)
     fn for_station(&self, _msg: &Value) {}
 }
 
 /// Nachrichten, die nur die Station (Display) angehen
 fn is_station_msg(v: &Value) -> bool {
     matches!(v["type"].as_str(), Some("media" | "display"))
+}
+
+/// Nachrichten ans Board, die die Station mitliest (Lautstärke für die Anzeige oben); gehen trotzdem ans Board
+fn is_peek_msg(v: &Value) -> bool {
+    matches!(v["type"].as_str(), Some("volume" | "welcome"))
 }
 
 /// hello vom Board mit dem Hinweis, dass hier eine Station mit Display hängt (`screen`)
@@ -98,7 +103,7 @@ impl Io for UsbIo {
 
 type StationFn = Box<dyn Fn(&Value) + Send + Sync>;
 static STATION: std::sync::OnceLock<StationFn> = std::sync::OnceLock::new();
-/// Empfänger für `media` und `display` vom Server (Display der Station)
+/// Empfänger für `media`, `display` (und mitgelesen `volume`, `welcome`) vom Server (Display der Station)
 pub fn on_station(f: impl Fn(&Value) + Send + Sync + 'static) {
     let _ = STATION.set(Box::new(f));
 }
@@ -268,11 +273,14 @@ pub async fn run(io: impl Io, mut rx: UnboundedReceiver<Event>) {
                 msg = ws.next() => match msg {
                     Some(Ok(Message::Text(t))) => {
                         let b = t.as_bytes();
-                        if let Ok(v) = serde_json::from_slice::<Value>(b)
-                            && is_station_msg(&v)
-                        {
-                            io.for_station(&v);
-                            continue;
+                        if let Ok(v) = serde_json::from_slice::<Value>(b) {
+                            if is_station_msg(&v) {
+                                io.for_station(&v);
+                                continue;
+                            }
+                            if is_peek_msg(&v) {
+                                io.for_station(&v);
+                            }
                         }
                         if is_stop(b) {
                             io.clear_pcm(); // „stop“: nichts Gestautes mehr abspielen
@@ -427,11 +435,12 @@ mod tests {
         ws.send(Message::Binary(vec![9u8; 3000].into())).await.unwrap();
         wait_for(&io, |s| s.iter().filter(|(t, _)| *t == frame::PCM_DOWN).count() == 3).await;
         {
-            // media/display gehen an die Station, nicht ans Board
+            // media/display gehen an die Station, nicht ans Board; welcome liest die Station mit (Lautstärke)
             let st = io.station.lock().unwrap();
-            assert_eq!(st.len(), 2);
-            assert_eq!(st[0]["track"], "Lied");
-            assert_eq!(st[1]["until"], 123);
+            assert_eq!(st.len(), 3);
+            assert_eq!(st[0]["volume"], 40);
+            assert_eq!(st[1]["track"], "Lied");
+            assert_eq!(st[2]["until"], 123);
             let s = io.sent.lock().unwrap();
             assert!(!s.iter().any(|(t, d)| *t == frame::JSON_DOWN && String::from_utf8_lossy(d).contains("media")));
             assert!(s.iter().any(|(t, d)| *t == frame::JSON_DOWN && d.as_slice() == br#"{"type":"welcome","volume":40}"#));
