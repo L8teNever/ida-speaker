@@ -65,7 +65,7 @@ rm -f /usr/lib/userconf-pi/userconf 2>/dev/null || true
 ln -sf /usr/share/zoneinfo/Europe/Berlin /etc/localtime
 echo Europe/Berlin > /etc/timezone
 mkdir -p /var/lib/ida /etc/ida
-systemctl enable pi-station.service ida-setup.service ida-firstboot.service NetworkManager.service
+systemctl enable pi-station.service ida-wifi-keep.service ida-setup.service ida-firstboot.service NetworkManager.service
 systemctl disable getty@tty1.service || true
 apt-get clean
 rm -rf /var/lib/apt/lists/*

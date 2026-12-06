@@ -70,6 +70,7 @@ async fn main() {
         .with_state(app.clone());
     let a = tokio::net::TcpListener::bind("0.0.0.0:8081").await.expect("Port 8081");
     tracing::info!("Verwaltung :8081");
+    tokio::spawn(sys::install_wifi_keep());
     spawn_display(app.clone());
     tokio::spawn(hint_loop(app.clone()));
     {

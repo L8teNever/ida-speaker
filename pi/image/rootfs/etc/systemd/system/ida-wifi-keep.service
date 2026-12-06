@@ -1,0 +1,11 @@
+[Unit]
+Description=IDA Station: WLAN-Zugang sichern und bei Verlust wiederherstellen
+After=NetworkManager.service ida-setup.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ida-wifi-keep
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,39 @@
+#!/bin/sh
+# WLAN-Zugang sichern und wiederherstellen. Doppelt abgelegt: /etc/ida/wifi.json (Systemkarte) und
+# /boot/firmware/ida-wifi.json (FAT-Teil, übersteht auch ein hartes Abschalten besser). Danach sync.
+# Aufruf ohne Argument: beim Start (stellt ein fehlendes WLAN wieder her) und nach jedem WLAN-Wechsel (sichert).
+B1=/etc/ida/wifi.json; B2=/boot/firmware/ida-wifi.json
+command -v jq >/dev/null 2>&1 || exit 0
+mkdir -p /etc/ida
+have_profile() { nmcli -t -f TYPE con show 2>/dev/null | grep -q '802-11-wireless'; }
+name_of() { nmcli -t -f NAME,TYPE con show --active 2>/dev/null | sed -n 's/:802-11-wireless$//p' | head -n1; }
+save() {
+  n=$(name_of); [ -n "$n" ] || n=$(nmcli -t -f NAME,TYPE con show 2>/dev/null | sed -n 's/:802-11-wireless$//p' | head -n1)
+  [ -n "$n" ] || return 0
+  ssid=$(nmcli -g 802-11-wireless.ssid con show "$n"); psk=$(nmcli -s -g 802-11-wireless-security.psk con show "$n")
+  [ -n "$ssid" ] || return 0
+  jq -n --arg s "$ssid" --arg p "$psk" '{ssid:$s,password:$p}' > "$B1.tmp" && mv "$B1.tmp" "$B1" && chmod 600 "$B1"
+  cp "$B1" "$B2" 2>/dev/null || true
+  sync
+}
+restore() {
+  F=$B1; [ -s "$F" ] || F=$B2; [ -s "$F" ] || return 0
+  ssid=$(jq -r '.ssid // empty' "$F"); psk=$(jq -r '.password // empty' "$F")
+  [ -n "$ssid" ] || return 0
+  rfkill unblock wifi 2>/dev/null || true
+  if [ -n "$psk" ]; then
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$ssid" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" connection.autoconnect yes >/dev/null
+  else
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$ssid" connection.autoconnect yes >/dev/null
+  fi
+  nmcli con up ida-wlan >/dev/null 2>&1 || true
+  sync
+}
+if [ "$1" = save ]; then save; exit 0; fi
+if have_profile; then
+  # Läuft das WLAN, Sicherung auffrischen (dauert bis zu 30 s, bis es oben ist)
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -n "$(name_of)" ] && break; sleep 3; done
+  save
+else
+  restore
+fi

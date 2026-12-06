@@ -97,7 +97,30 @@ pub async fn wifi_connect(ssid: &str, pass: &str) -> Result<String, String> {
     if !pass.is_empty() {
         args.extend(["password", pass]);
     }
-    run("nmcli", &args).await
+    let r = run("nmcli", &args).await;
+    if r.is_ok() {
+        let _ = run("/usr/local/sbin/ida-wifi-keep", &["save"]).await; // WLAN sofort sichern + sync
+    }
+    r
+}
+
+const WIFI_KEEP: &str = include_str!("../image/rootfs/usr/local/sbin/ida-wifi-keep");
+const WIFI_KEEP_UNIT: &str = include_str!("../image/rootfs/etc/systemd/system/ida-wifi-keep.service");
+
+/// Auch auf schon laufenden Stationen (Selbst-Update): WLAN-Sicherung installieren, aktivieren und einmal laufen lassen.
+pub async fn install_wifi_keep() {
+    use std::os::unix::fs::PermissionsExt;
+    let (sh, unit) = ("/usr/local/sbin/ida-wifi-keep", "/etc/systemd/system/ida-wifi-keep.service");
+    if std::fs::read_to_string(sh).ok().as_deref() == Some(WIFI_KEEP) && std::fs::metadata(unit).is_ok() {
+        return;
+    }
+    if std::fs::write(sh, WIFI_KEEP).is_err() || std::fs::write(unit, WIFI_KEEP_UNIT).is_err() {
+        return;
+    }
+    let _ = std::fs::set_permissions(sh, std::fs::Permissions::from_mode(0o755));
+    let _ = run("systemctl", &["daemon-reload"]).await;
+    let _ = run("systemctl", &["enable", "ida-wifi-keep.service"]).await;
+    let _ = run(sh, &[]).await;
 }
 
 // ---- ida-connect ----

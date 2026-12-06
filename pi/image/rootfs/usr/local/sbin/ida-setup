@@ -34,4 +34,7 @@ if [ -n "$SSID" ]; then
   fi
   nmcli con up ida-wlan >/dev/null 2>&1 || true
 fi
+/usr/local/sbin/ida-wifi-keep save 2>/dev/null || true
+sync
 rm -f "$F" "$TMP"
+sync
