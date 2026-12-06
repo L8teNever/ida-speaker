@@ -33,6 +33,10 @@ pub enum Gesture {
     Drag { dx: f32 },
     /// Wischen zu Ende: Weg und Tempo beim Loslassen (Pixel pro Millisekunde)
     Release { dx: f32, vx: f32, at: Tap },
+    /// scrollt gerade senkrecht (Listen): Weg seit dem Aufsetzen (y, Pixel, nach unten positiv)
+    Scroll { dy: f32 },
+    /// Scrollen zu Ende
+    ScrollEnd { dy: f32, at: Tap },
 }
 
 /// Weg ab dem Moment, ab dem es Wischen ist (sonst springt die Seite beim Losgehen um SWIPE_START)
@@ -47,6 +51,7 @@ pub struct Tracker {
     last: (f32, f32, Option<Instant>),
     vx: f32,
     swiping: bool,
+    scrolling: bool,
 }
 
 impl Tracker {
@@ -57,6 +62,7 @@ impl Tracker {
             self.last = (x, y, Some(now));
             self.vx = 0.0;
             self.swiping = false;
+            self.scrolling = false;
             return None;
         };
         if let Some(t) = self.last.2 {
@@ -67,16 +73,26 @@ impl Tracker {
         }
         self.last = (x, y, Some(now));
         let (dx, dy) = (x - sx, y - sy);
-        if !self.swiping && dx.abs() > SWIPE_START && dx.abs() > dy.abs() {
-            self.swiping = true;
+        if !self.swiping && !self.scrolling {
+            if dx.abs() > SWIPE_START && dx.abs() > dy.abs() {
+                self.swiping = true;
+            } else if dy.abs() > SWIPE_START && dy.abs() > dx.abs() {
+                self.scrolling = true;
+            }
+        }
+        if self.scrolling {
+            return Some(Gesture::Scroll { dy: soft(dy) });
         }
         self.swiping.then_some(Gesture::Drag { dx: soft(dx) })
     }
 
     /// Finger hebt ab
     pub fn up(&mut self) -> Option<Gesture> {
-        let (sx, _) = self.start.take()?;
+        let (sx, sy) = self.start.take()?;
         let (x, y, _) = self.last;
+        if self.scrolling {
+            return Some(Gesture::ScrollEnd { dy: soft(y - sy), at: Tap { x, y } });
+        }
         Some(if self.swiping { Gesture::Release { dx: soft(x - sx), vx: self.vx, at: Tap { x, y } } } else { Gesture::Tap(Tap { x, y }) })
     }
 }
@@ -221,8 +237,8 @@ mod tests {
         }
         // senkrecht ist kein Wischen
         tr.moved(400.0, 100.0, ms(200));
-        assert_eq!(tr.moved(410.0, 300.0, ms(260)), None);
-        assert!(matches!(tr.up(), Some(Gesture::Tap(_))));
+        assert_eq!(tr.moved(410.0, 300.0, ms(260)), Some(Gesture::Scroll { dy: 170.0 }));
+        assert!(matches!(tr.up(), Some(Gesture::ScrollEnd { dy, .. }) if dy == 170.0), "senkrecht scrollt, tippt nicht");
         // wieder zurück zum Start gewischt: bleibt Wischen (kein Knopf beim Loslassen)
         tr.moved(400.0, 100.0, ms(300));
         tr.moved(300.0, 100.0, ms(320));

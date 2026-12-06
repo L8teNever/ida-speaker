@@ -196,6 +196,13 @@ fn on_station_msg(app: &App, v: &Value) {
                 a.volume = Some(val);
             }
         }
+        // Antwort auf Playlists/Lieder/Suche: ins offene Playlist-Menü
+        Some("library") => {
+            let mut a = app.lock().unwrap();
+            if let Some(m) = a.menu.as_mut().filter(|m| m.page == menu::Page::Library) {
+                m.lib.apply(v);
+            }
+        }
         Some("display") => {
             let until = v["until"].as_u64().unwrap_or(0);
             let mut a = app.lock().unwrap();
@@ -303,6 +310,12 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         return menu::Action::None;
     }
     let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else { return menu::Action::None };
+    if screen::hit_playlists(w, h, tap.x, tap.y) {
+        tracing::info!("Display: Playlists");
+        a.menu = Some(menu::Menu::library(now));
+        usb::send_up(&json!({"type": "library", "action": "playlists"}));
+        return menu::Action::None;
+    }
     let Some(b) = screen::hit(w, h, tap.x, tap.y) else { return menu::Action::None };
     let action = match b {
         screen::Button::Prev => "prev",
@@ -332,6 +345,13 @@ fn menu_msg(app: &App, msg: impl Into<String>) {
 async fn menu_action(app: App, act: menu::Action) {
     match act {
         menu::Action::None | menu::Action::Close => {}
+        menu::Action::LibRequest { action, id, q } => {
+            usb::send_up(&json!({"type": "library", "action": action, "id": id, "q": q}));
+        }
+        menu::Action::LibPlay(uri) => {
+            usb::send_up(&json!({"type": "library", "action": "play", "uri": uri}));
+            app.lock().unwrap().menu = None; // zurück zur Spotify-Seite
+        }
         menu::Action::SaveBrightness => {
             let _ = std::fs::create_dir_all("/var/lib/ida");
             if let Err(e) = std::fs::write(BRIGHT_FILE, menu::bright().to_string()) {
@@ -578,7 +598,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             let night = is_night(hour);
             // Antippen und Wischen zuerst: es kann das Display wecken
             while let Ok(g) = tap_rx.try_recv() {
-                if let Some(tap) = on_gesture(&app, g, fw, lit, now) {
+                if let Some(tap) = on_gesture(&app, g, fw, fh, lit, now) {
                     let act = on_tap(&app, tap, fw, fh, lit, night);
                     if act != menu::Action::None {
                         rt.spawn(menu_action(app.clone(), act));
@@ -720,7 +740,7 @@ fn timer_left(cur: Option<&Shown>, now: Instant) -> Option<(u32, u32)> {
 
 /// Wischen blättert zwischen den Seiten (nur bei leuchtendem Display und ohne Menü). Liefert das Antippen,
 /// das noch an `on_tap` geht: ein echtes Antippen, oder bei dunklem Display das Ende eines Wischens (weckt nur).
-fn on_gesture(app: &App, g: touch::Gesture, w: usize, lit: bool, now: Instant) -> Option<touch::Tap> {
+fn on_gesture(app: &App, g: touch::Gesture, w: usize, h: usize, lit: bool, now: Instant) -> Option<touch::Tap> {
     let mut a = app.lock().unwrap();
     let free = lit && a.menu.is_none();
     let media = a.media.as_ref().is_some_and(|m| media_shown(m, now));
@@ -733,6 +753,22 @@ fn on_gesture(app: &App, g: touch::Gesture, w: usize, lit: bool, now: Instant) -
                 a.pager.drag(&list, dx, w, now);
             }
             None
+        }
+        touch::Gesture::Scroll { dy } => {
+            if let Some(m) = a.menu.as_mut() {
+                m.scroll(dy, h, now);
+            }
+            None
+        }
+        touch::Gesture::ScrollEnd { at, .. } => {
+            if let Some(m) = a.menu.as_mut() {
+                m.scroll_end();
+                None
+            } else if !lit {
+                Some(at) // weckt nur
+            } else {
+                None
+            }
         }
         touch::Gesture::Release { dx, vx, at } => {
             if free {

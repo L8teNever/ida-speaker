@@ -53,6 +53,92 @@ pub enum Purpose {
     /// Passwort für dieses WLAN
     WifiPass(String),
     Room,
+    /// Suche in Spotify
+    Search,
+}
+
+/// Eintrag in der Liste (Playlist, Lied)
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibItem {
+    pub name: String,
+    pub sub: String,
+    pub uri: String,
+    pub id: String,
+    /// playlist oder track
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LibView {
+    Playlists,
+    /// Lieder dieser Playlist
+    Tracks(LibItem),
+    Search,
+}
+
+/// Playlist-Bildschirm (von der Spotify-Seite aus): Playlists, ihre Lieder, Suche
+#[derive(Clone, Debug)]
+pub struct Lib {
+    pub view: LibView,
+    pub items: Vec<LibItem>,
+    /// gemerkte Playlists (zum Zurückgehen ohne neu zu laden)
+    pub root: Vec<LibItem>,
+    pub loading: bool,
+    pub error: String,
+    /// Verschiebung der Liste in Pixeln (0 = ganz oben)
+    pub scroll: f32,
+    drag_base: f32,
+}
+
+impl Default for Lib {
+    fn default() -> Lib {
+        Lib { view: LibView::Playlists, items: Vec::new(), root: Vec::new(), loading: false, error: String::new(), scroll: 0.0, drag_base: 0.0 }
+    }
+}
+
+/// Höhe einer Zeile in der Liste
+pub const ROW: f32 = 64.0;
+
+impl Lib {
+    fn max_scroll(&self, h: usize) -> f32 {
+        (self.items.len() as f32 * ROW - (h as f32 - TOP - 12.0)).max(0.0)
+    }
+
+    fn set_items(&mut self, items: Vec<LibItem>) {
+        self.items = items;
+        self.scroll = 0.0;
+        self.drag_base = 0.0;
+        self.loading = false;
+    }
+
+    /// Antwort des Servers (`library`) übernehmen, wenn sie zur offenen Ansicht passt
+    pub fn apply(&mut self, v: &serde_json::Value) {
+        let kind = v["kind"].as_str().unwrap_or("");
+        let fits = match (&self.view, kind) {
+            (LibView::Playlists, "playlists") | (LibView::Search, "search") => true,
+            (LibView::Tracks(p), "tracks") => v["id"].as_str() == Some(p.id.as_str()),
+            _ => false,
+        };
+        if !fits {
+            return;
+        }
+        let err = v["error"].as_str().unwrap_or("");
+        if !err.is_empty() {
+            self.loading = false;
+            self.error = err.to_string();
+            return;
+        }
+        self.error.clear();
+        let s = |i: &serde_json::Value, k: &str| i[k].as_str().unwrap_or("").to_string();
+        let items: Vec<LibItem> = v["items"]
+            .as_array()
+            .map(|a| a.iter().map(|i| LibItem { name: s(i, "name"), sub: s(i, "sub"), uri: s(i, "uri"), id: s(i, "id"), kind: s(i, "kind") }).collect())
+            .unwrap_or_default();
+        if kind == "playlists" {
+            self.root = items.clone();
+        }
+        self.set_items(items);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +148,7 @@ pub enum Page {
     Keyboard(Purpose),
     Update,
     Brightness,
+    Library,
 }
 
 /// Was main.rs tun soll
@@ -75,6 +162,10 @@ pub enum Action {
     UpdateStation,
     FlashBoard,
     SaveBrightness,
+    /// Liste vom Server holen: playlists, tracks (id), search (q)
+    LibRequest { action: String, id: String, q: String },
+    /// Lied oder Playlist abspielen (Spotify-URI); das Menü schließt sich
+    LibPlay(String),
     Reboot,
 }
 
@@ -99,6 +190,9 @@ pub enum Btn {
     Bright,
     BrightDown,
     BrightUp,
+    LibItem(usize),
+    LibSearch,
+    LibPlayAll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,16 +224,38 @@ pub struct Menu {
     pub confirm_reboot: bool,
     /// letztes Antippen (schließt sich nach IDLE_CLOSE)
     pub last: Instant,
+    pub lib: Lib,
 }
 
 impl Menu {
     pub fn new(now: Instant) -> Menu {
-        Menu { page: Page::Main, text: String::new(), shift: false, symbols: false, nets: None, msg: String::new(), confirm_reboot: false, last: now }
+        Menu { page: Page::Main, text: String::new(), shift: false, symbols: false, nets: None, msg: String::new(), confirm_reboot: false, last: now, lib: Lib::default() }
+    }
+
+    /// Playlist-Bildschirm (die Liste kommt vom Server, `loading` bis dahin)
+    pub fn library(now: Instant) -> Menu {
+        let mut m = Menu::new(now);
+        m.page = Page::Library;
+        m.lib.loading = true;
+        m
+    }
+
+    /// Liste scrollen: Finger ist `dy` Pixel nach unten gewandert (die Liste folgt)
+    pub fn scroll(&mut self, dy: f32, h: usize, now: Instant) {
+        self.last = now;
+        if self.page == Page::Library {
+            self.lib.scroll = (self.lib.drag_base - dy).clamp(0.0, self.lib.max_scroll(h));
+        }
+    }
+
+    /// Finger hebt ab: die Stelle bleibt
+    pub fn scroll_end(&mut self) {
+        self.lib.drag_base = self.lib.scroll;
     }
 
     /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
     pub fn key(&self) -> String {
-        format!("{:?}|{}|{}|{}|{:?}|{}|{}|{}", self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright())
+        format!("{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
     }
 
     /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
@@ -148,17 +264,51 @@ impl Menu {
         let Some(b) = buttons(self, w, h).into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| b) else {
             return Action::None;
         };
+        if matches!(b, Btn::LibItem(_)) && y < TOP {
+            return Action::None; // Kopfzeile, die Liste läuft dahinter
+        }
         if b != Btn::Reboot {
             self.confirm_reboot = false;
         }
         match b {
             Btn::Close => return Action::Close,
             Btn::Back => {
+                if self.page == Page::Library {
+                    if self.lib.view == LibView::Playlists {
+                        return Action::Close;
+                    }
+                    // aus Liedern oder Suche zurück zu den Playlists (ohne neu zu laden)
+                    self.lib.view = LibView::Playlists;
+                    self.lib.error.clear();
+                    let root = self.lib.root.clone();
+                    self.lib.set_items(root);
+                    return Action::None;
+                }
                 self.page = match self.page {
                     Page::Keyboard(Purpose::WifiPass(_)) => Page::Wifi,
+                    Page::Keyboard(Purpose::Search) => Page::Library,
                     _ => Page::Main,
                 };
                 self.msg.clear();
+            }
+            Btn::LibSearch => self.keyboard(Purpose::Search, ""),
+            Btn::LibPlayAll => {
+                if let LibView::Tracks(p) = &self.lib.view {
+                    return Action::LibPlay(p.uri.clone());
+                }
+            }
+            Btn::LibItem(i) => {
+                let Some(it) = self.lib.items.get(i).cloned() else { return Action::None };
+                if it.kind == "playlist" {
+                    self.lib.view = LibView::Tracks(it.clone());
+                    self.lib.items.clear();
+                    self.lib.scroll = 0.0;
+                    self.lib.drag_base = 0.0;
+                    self.lib.loading = true;
+                    self.lib.error.clear();
+                    return Action::LibRequest { action: "tracks".into(), id: it.id, q: String::new() };
+                }
+                return Action::LibPlay(it.uri);
             }
             Btn::Wifi => {
                 self.page = Page::Wifi;
@@ -221,6 +371,20 @@ impl Menu {
                         self.page = Page::Wifi;
                         self.msg = format!("Verbinde mit {ssid} …");
                         return Action::Connect { ssid, pass: text };
+                    }
+                    Page::Keyboard(Purpose::Search) => {
+                        let q = text.trim().to_string();
+                        self.page = Page::Library;
+                        if q.is_empty() {
+                            return Action::None;
+                        }
+                        self.lib.view = LibView::Search;
+                        self.lib.items.clear();
+                        self.lib.scroll = 0.0;
+                        self.lib.drag_base = 0.0;
+                        self.lib.loading = true;
+                        self.lib.error.clear();
+                        return Action::LibRequest { action: "search".into(), id: String::new(), q };
                     }
                     Page::Keyboard(Purpose::Room) => {
                         let room = text.trim().to_string();
@@ -320,6 +484,20 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((Rect { x: M + kw * 2.0, y, w: kw * 6.0 - gap, h: kh }, Btn::Space));
             v.push((Rect { x: M + kw * 8.0, y, w: kw * 3.0, h: kh }, Btn::Ok));
         }
+        Page::Library => {
+            v.push((top_btn(M), Btn::Back));
+            match &m.lib.view {
+                LibView::Tracks(p) if !p.uri.is_empty() => v.push((top_btn(w - M - 150.0), Btn::LibPlayAll)),
+                LibView::Tracks(_) => {}
+                _ => v.push((top_btn(w - M - 150.0), Btn::LibSearch)),
+            }
+            for i in 0..m.lib.items.len() {
+                let y = TOP + 4.0 + i as f32 * ROW - m.lib.scroll;
+                if y + ROW > TOP && y < h {
+                    v.push((Rect { x: M, y, w: w - 2.0 * M, h: ROW - 6.0 }, Btn::LibItem(i)));
+                }
+            }
+        }
         Page::Brightness => {
             v.push((top_btn(M), Btn::Back));
             let bw = 120.0;
@@ -345,6 +523,9 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Room => "Raum ändern".into(),
         Btn::Updates => "Updates".into(),
         Btn::Bright => "Helligkeit".into(),
+        Btn::LibSearch => "Suche".into(),
+        Btn::LibPlayAll => "Abspielen".into(),
+        Btn::LibItem(i) => m.lib.items.get(i).map(|x| x.name.clone()).unwrap_or_default(),
         Btn::BrightDown => "−".into(),
         Btn::BrightUp => "+".into(),
         Btn::Reboot => if m.confirm_reboot { "Wirklich neu starten?".into() } else { "Pi neu starten".into() },
@@ -355,7 +536,11 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Symbols => if m.symbols { "ABC".into() } else { "?123".into() },
         Btn::Backspace => "⌫".into(),
         Btn::Space => "Leerzeichen".into(),
-        Btn::Ok => if matches!(m.page, Page::Keyboard(Purpose::WifiPass(_))) { "Verbinden".into() } else { "Speichern".into() },
+        Btn::Ok => match m.page {
+            Page::Keyboard(Purpose::WifiPass(_)) => "Verbinden".into(),
+            Page::Keyboard(Purpose::Search) => "Suchen".into(),
+            _ => "Speichern".into(),
+        },
         Btn::UpdateStation => "Station aktualisieren".into(),
         Btn::FlashBoard => "Board: neueste Firmware flashen".into(),
     }
@@ -386,6 +571,32 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
     r.from_menu = true;
     r.buf.fill(0);
     let (w, h) = (r.w as f32, r.h as f32);
+    if m.page == Page::Library {
+        // Liste zuerst, dann die Kopfzeile darüber (die Liste läuft dahinter durch)
+        for (rc, b) in buttons(m, r.w, r.h) {
+            let Btn::LibItem(i) = b else { continue };
+            let it = &m.lib.items[i];
+            r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, BG_BTN);
+            r.text(&it.name, 22.0, rc.x + 18.0, rc.y + 28.0, 0xffffff, 0, rc.w - 36.0);
+            r.text(&it.sub, 17.0, rc.x + 18.0, rc.y + 50.0, GRAY, 0, rc.w - 36.0);
+        }
+        for y in 0..TOP as usize {
+            let row = y * r.w;
+            r.buf[row..row + r.w].fill(0);
+        }
+        let msg = if !m.lib.error.is_empty() {
+            Some((m.lib.error.as_str(), 0xffd166))
+        } else if m.lib.loading {
+            Some(("Lade …", GRAY))
+        } else if m.lib.items.is_empty() {
+            Some(("Nichts gefunden", GRAY))
+        } else {
+            None
+        };
+        if let Some((t, c)) = msg {
+            r.text(t, 24.0, w / 2.0, h / 2.0, c, 1, w - 2.0 * M);
+        }
+    }
     let title = match &m.page {
         Page::Main => "Einstellungen".to_string(),
         Page::Wifi => "WLAN".into(),
@@ -393,6 +604,12 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         Page::Keyboard(Purpose::Room) => "Raum".into(),
         Page::Update => "Updates".into(),
         Page::Brightness => "Helligkeit".into(),
+        Page::Library => match &m.lib.view {
+            LibView::Playlists => "Playlists".into(),
+            LibView::Tracks(p) => p.name.clone(),
+            LibView::Search => "Suche".into(),
+        },
+        Page::Keyboard(Purpose::Search) => "Suche in Spotify".into(),
     };
     let title_x = if m.page == Page::Main { M } else { M + 165.0 };
     r.text(&title, 30.0, title_x, 50.0, 0xffffff, 0, w - title_x - 180.0);
@@ -407,6 +624,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
                 y += 32.0;
             }
         }
+        Page::Library => {}
         Page::Wifi => match &m.nets {
             None => r.text("Suche WLANs …", 24.0, w / 2.0, h / 2.0, GRAY, 1, w),
             Some(n) if n.is_empty() => r.text("Kein WLAN gefunden", 24.0, w / 2.0, h / 2.0, GRAY, 1, w),
@@ -439,6 +657,9 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
     }
 
     for (rc, b) in buttons(m, r.w, r.h) {
+        if matches!(b, Btn::LibItem(_)) {
+            continue; // schon gezeichnet (unter der Kopfzeile)
+        }
         let bg = match b {
             Btn::Ok => BG_ACCENT,
             Btn::Reboot if m.confirm_reboot => BG_WARN,
@@ -499,6 +720,66 @@ mod tests {
         assert_eq!(volume_corner(800, 480, 780.0, 240.0), None);
         assert_eq!(volume_corner(800, 480, 20.0, 20.0), None);
         assert_eq!(volume_corner(800, 480, 20.0, 460.0), None, "links unten bleibt das Menü");
+    }
+
+    #[test]
+    fn playlists_lieder_suche() {
+        use serde_json::json;
+        let mut m = Menu::library(Instant::now());
+        assert!(m.lib.loading);
+        // ohne Antwort passt eine Liste fremder Art nicht
+        m.lib.apply(&json!({"kind": "tracks", "id": "x", "items": [], "error": ""}));
+        assert!(m.lib.loading);
+        let pl: Vec<_> = (0..12).map(|i| json!({"name": format!("Liste {i}"), "sub": "3 Titel", "uri": format!("spotify:playlist:{i}"), "id": format!("{i}"), "kind": "playlist"})).collect();
+        m.lib.apply(&json!({"kind": "playlists", "items": pl, "error": ""}));
+        assert!(!m.lib.loading && m.lib.items.len() == 12 && m.lib.root.len() == 12);
+        // scrollen: Finger nach oben schiebt die Liste hoch, nicht über das Ende hinaus
+        m.scroll(-200.0, 480, Instant::now());
+        assert_eq!(m.lib.scroll, 200.0);
+        m.scroll_end();
+        m.scroll(-5000.0, 480, Instant::now());
+        assert_eq!(m.lib.scroll, 12.0 * ROW - (480.0 - TOP - 12.0), "nur bis zum Ende");
+        m.scroll_end();
+        m.scroll(5000.0, 480, Instant::now());
+        assert_eq!(m.lib.scroll, 0.0);
+        m.scroll_end();
+        // eine Playlist öffnen: Anfrage nach ihren Liedern
+        let act = press(&mut m, Btn::LibItem(1));
+        assert_eq!(act, Action::LibRequest { action: "tracks".into(), id: "1".into(), q: String::new() });
+        assert!(m.lib.loading && m.lib.items.is_empty());
+        let tr = json!([{"name": "Lied A", "sub": "Band", "uri": "spotify:track:a", "id": "a", "kind": "track"}]);
+        m.lib.apply(&json!({"kind": "tracks", "id": "1", "items": tr, "error": ""}));
+        assert_eq!(press(&mut m, Btn::LibItem(0)), Action::LibPlay("spotify:track:a".into()));
+        assert_eq!(press(&mut m, Btn::LibPlayAll), Action::LibPlay("spotify:playlist:1".into()));
+        // Fehler vom Server wird angezeigt, Liste bleibt leer
+        m.lib.apply(&json!({"kind": "tracks", "id": "1", "items": [], "error": "Spotify HTTP 403"}));
+        assert_eq!(m.lib.error, "Spotify HTTP 403");
+        // zurück: wieder die gemerkten Playlists ohne neue Anfrage
+        assert_eq!(press(&mut m, Btn::Back), Action::None);
+        assert_eq!(m.lib.view, LibView::Playlists);
+        assert_eq!(m.lib.items.len(), 12);
+        assert!(m.lib.error.is_empty() && !m.lib.loading);
+        // Suche: Tastatur, Eingabe, Anfrage
+        press(&mut m, Btn::LibSearch);
+        assert_eq!(m.page, Page::Keyboard(Purpose::Search));
+        for c in "abba".chars() {
+            press(&mut m, Btn::Key(c));
+        }
+        let act = press(&mut m, Btn::Ok);
+        assert_eq!(act, Action::LibRequest { action: "search".into(), id: String::new(), q: "abba".into() });
+        assert_eq!((m.page.clone(), m.lib.view.clone()), (Page::Library, LibView::Search));
+        // Treffer: ein Lied spielt direkt, eine Playlist öffnet sich
+        let hits = json!([{"name": "Playlist X", "sub": "", "uri": "spotify:playlist:x", "id": "x", "kind": "playlist"}, {"name": "Song", "sub": "ABBA", "uri": "spotify:track:s", "id": "s", "kind": "track"}]);
+        m.lib.apply(&json!({"kind": "search", "items": hits, "error": ""}));
+        assert_eq!(press(&mut m, Btn::LibItem(1)), Action::LibPlay("spotify:track:s".into()));
+        // Playlists ganz oben: Zurück schließt
+        let mut m2 = Menu::library(Instant::now());
+        assert_eq!(press(&mut m2, Btn::Back), Action::Close);
+        // Kopfzeile: Antippen dort löst keinen Eintrag aus
+        let mut m3 = Menu::library(Instant::now());
+        m3.lib.apply(&json!({"kind": "playlists", "items": [{"name": "A", "sub": "", "uri": "u", "id": "a", "kind": "playlist"}], "error": ""}));
+        m3.scroll(-30.0, 480, Instant::now());
+        assert_eq!(m3.tap(800, 480, 400.0, 20.0, "simon", Instant::now()), Action::None);
     }
 
     #[test]

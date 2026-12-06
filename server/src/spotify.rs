@@ -111,6 +111,80 @@ impl Ctrl {
     }
 }
 
+/// Antwort auf eine Anfrage der Station (`library`): Listen aus Spotify für den Playlist-Bildschirm.
+/// `action`: playlists, tracks (`id` = Playlist, `liked` = Lieblingssongs), search (`q`). Bei Fehlern steht er in `error`.
+pub async fn library(hub: &Hub, room: &Room, action: &str, id: &str, q: &str) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let fail = |e: String| json!({"type": "library", "kind": action, "title": "", "items": [], "error": e});
+    let tok = match token(hub, room).await {
+        Ok(t) => t,
+        Err(e) => return fail(e),
+    };
+    let (path, query): (String, Vec<(&str, String)>) = match action {
+        "playlists" => ("/me/playlists".into(), vec![("limit", "50".into())]),
+        "tracks" if id == "liked" => ("/me/tracks".into(), vec![("limit", "50".into())]),
+        "tracks" if !id.is_empty() => (format!("/playlists/{id}/tracks"), vec![("limit", "50".into())]),
+        "search" if !q.trim().is_empty() => ("/search".into(), vec![("q", q.trim().into()), ("type", "track,playlist".into()), ("limit", "10".into())]),
+        _ => return fail("unbekannte Anfrage".into()),
+    };
+    let res = match reqwest::Client::new().get(format!("https://api.spotify.com/v1{path}")).bearer_auth(&tok).query(&query).timeout(Duration::from_secs(10)).send().await {
+        Ok(r) => r,
+        Err(e) => return fail(format!("Spotify nicht erreichbar: {e}")),
+    };
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = body["error"]["message"].as_str().unwrap_or("").to_string();
+        return fail(format!("Spotify HTTP {}: {msg}", status.as_u16()));
+    }
+    let mut out = reply_items(action, id, &body);
+    out["type"] = json!("library");
+    out["kind"] = json!(action);
+    out["id"] = json!(id);
+    out["error"] = json!("");
+    out
+}
+
+fn artists(t: &serde_json::Value) -> String {
+    t["artists"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+}
+
+fn track_item(t: &serde_json::Value) -> Option<serde_json::Value> {
+    let (name, uri) = (t["name"].as_str()?, t["uri"].as_str()?);
+    Some(serde_json::json!({"name": name, "sub": artists(t), "uri": uri, "id": t["id"].as_str().unwrap_or(""), "kind": "track"}))
+}
+
+fn playlist_item(p: &serde_json::Value) -> Option<serde_json::Value> {
+    let (name, uri) = (p["name"].as_str()?, p["uri"].as_str()?);
+    // Spotify zählt die Lieder unter `tracks` oder (neuere Schnittstelle) `items`
+    let n = p["tracks"]["total"].as_u64().or_else(|| p["items"]["total"].as_u64());
+    let sub = n.map(|n| format!("{n} Titel")).unwrap_or_else(|| p["owner"]["display_name"].as_str().unwrap_or("").to_string());
+    Some(serde_json::json!({"name": name, "sub": sub, "uri": uri, "id": p["id"].as_str().unwrap_or(""), "kind": "playlist"}))
+}
+
+/// Antwort von Spotify in die Liste für die Station umbauen (title + items)
+fn reply_items(action: &str, id: &str, body: &serde_json::Value) -> serde_json::Value {
+    use serde_json::json;
+    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    match action {
+        "playlists" => {
+            let mut items = vec![json!({"name": "Lieblingssongs", "sub": "Deine gespeicherten Lieder", "uri": "", "id": "liked", "kind": "playlist"})];
+            items.extend(list(&body["items"]).iter().filter_map(playlist_item));
+            json!({"title": "Deine Playlists", "items": items})
+        }
+        "tracks" => {
+            // Eintrag heißt `track` (oder `item` in der neueren Schnittstelle); gelöschte Lieder sind null
+            let items: Vec<_> = list(&body["items"]).iter().filter_map(|i| track_item(if i["track"].is_object() { &i["track"] } else { &i["item"] })).collect();
+            json!({"title": if id == "liked" { "Lieblingssongs" } else { "Playlist" }, "items": items})
+        }
+        _ => {
+            let mut items: Vec<_> = list(&body["playlists"]["items"]).iter().filter_map(playlist_item).collect();
+            items.extend(list(&body["tracks"]["items"]).iter().filter_map(track_item));
+            json!({"title": "Suche", "items": items})
+        }
+    }
+}
+
 /// Angemeldet oder warum nicht.
 type Login = Result<(), String>;
 
@@ -319,6 +393,25 @@ fn feed(room: &Room, pcm: &[i16]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bibliothek_aus_spotify_antwort() {
+        use serde_json::json;
+        let pl = json!({"items": [{"id": "p1", "name": "Mix", "uri": "spotify:playlist:p1", "tracks": {"total": 12}}, null, {"id": "p2", "name": "Neu", "uri": "spotify:playlist:p2", "items": {"total": 3}}]});
+        let r = reply_items("playlists", "", &pl);
+        assert_eq!(r["items"][0]["id"], "liked", "Lieblingssongs zuerst");
+        assert_eq!(r["items"][1]["sub"], "12 Titel");
+        assert_eq!(r["items"][2]["sub"], "3 Titel");
+        assert_eq!(r["items"].as_array().unwrap().len(), 3, "null-Einträge fallen weg");
+        let tr = json!({"items": [{"track": {"name": "Lied", "uri": "spotify:track:t", "id": "t", "artists": [{"name": "A"}, {"name": "B"}]}}, {"track": null}, {"item": {"name": "Neu", "uri": "spotify:track:n", "artists": []}}]});
+        let r = reply_items("tracks", "p1", &tr);
+        assert_eq!(r["items"].as_array().unwrap().len(), 2);
+        assert_eq!(r["items"][0]["sub"], "A, B");
+        let se = json!({"playlists": {"items": [null, {"id": "p", "name": "P", "uri": "spotify:playlist:p"}]}, "tracks": {"items": [{"name": "T", "uri": "spotify:track:t", "artists": [{"name": "X"}]}]}});
+        let r = reply_items("search", "", &se);
+        assert_eq!(r["items"].as_array().unwrap().len(), 2);
+        assert_eq!(r["items"][1]["kind"], "track");
+    }
 
     #[test]
     fn befehle_von_ida() {

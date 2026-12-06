@@ -63,6 +63,13 @@ struct FromBoard {
     kind: String,
     #[serde(default)]
     action: String,
+    // "library": Playlist-ID, Suchtext, Spotify-URI
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    uri: String,
 }
 
 async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
@@ -231,6 +238,22 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             }
             _ => room.log(format!("Display: unbekannter Befehl {}", m.action)),
         },
+        // Playlists, Lieder und Suche für den Spotify-Teil der Station: playlists, tracks (id), search (q), play (uri)
+        "library" => {
+            if !room.has_screen.load(Ordering::Relaxed) {
+                return;
+            }
+            if m.action == "play" {
+                let ok = m.uri.starts_with("spotify:") && room.music(crate::spotify::Ctrl::Load(m.uri.clone()));
+                room.log(if ok { format!("Display: spielt {}", m.uri) } else { "Display: Spotify ist hier nicht verbunden".into() });
+                return;
+            }
+            let (hub, room) = (hub.clone(), room.clone());
+            tokio::spawn(async move {
+                let reply = crate::spotify::library(&hub, &room, &m.action, &m.id, &m.q).await;
+                room.send_json(reply);
+            });
+        }
         _ => {}
     }
 }

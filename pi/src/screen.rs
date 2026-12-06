@@ -118,6 +118,18 @@ pub fn layout(w: usize, h: usize) -> Layout {
     }
 }
 
+/// Kleiner Knopf „Playlists“ oben in der Textspalte neben der Uhrzeit: (x, y, Breite, Höhe)
+pub fn playlists_btn(w: usize, h: usize) -> (f32, f32, f32, f32) {
+    let l = layout(w, h);
+    (l.text_x + 90.0, l.cover_y + 2.0, 150.0, 40.0)
+}
+
+/// Liegt das Antippen auf „Playlists“? (etwas großzügig)
+pub fn hit_playlists(w: usize, h: usize, x: f32, y: f32) -> bool {
+    let (bx, by, bw, bh) = playlists_btn(w, h);
+    x >= bx - 12.0 && x <= bx + bw + 12.0 && y >= by - 12.0 && y <= by + bh + 12.0
+}
+
 /// Welcher Knopf liegt an dieser Stelle? (großzügig, Finger sind ungenau)
 pub fn hit(w: usize, h: usize, x: f32, y: f32) -> Option<Button> {
     let l = layout(w, h);
@@ -476,6 +488,9 @@ impl Renderer {
         }
         let (x, w) = (l.text_x, l.text_w);
         self.text(v.clock, 22.0, x, l.cover_y + 22.0, 0x8a8a8a, 0, w);
+        let (px, py, pw, ph) = playlists_btn(self.w, self.h);
+        self.fill_rrect(px, py, pw, ph, ph / 2.0, 0x262626);
+        self.text("Playlists", 19.0, px + pw / 2.0, py + ph / 2.0 + 7.0, 0xdddddd, 1, pw - 20.0);
         let title = if v.track.is_empty() { "Spotify" } else { v.track };
         self.text(title, 34.0, x, l.cover_y + 100.0, 0xffffff, 0, w);
         self.text(v.artist, 24.0, x, l.cover_y + 138.0, 0xb3b3b3, 0, w);
