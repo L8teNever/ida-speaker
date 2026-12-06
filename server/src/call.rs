@@ -214,6 +214,9 @@ struct ServerMsg {
     // "display": Display der Station an bis `until` (Unix-Zeit, Sekunden; 0 = wieder normal)
     #[serde(default)]
     until: u64,
+    // "display": bestimmte Seite zeigen (clock, timer, media), geht nach etwa 90 s von selbst zurück
+    #[serde(default)]
+    page: String,
 }
 
 /// So lange darf IDA still an einem Auftrag arbeiten, bevor die Stille-Regel wieder gilt.
@@ -433,11 +436,14 @@ async fn talk(
                                 room.log(msg);
                             }
                             "display" => {
-                                if room.has_screen.load(Ordering::Relaxed) {
+                                if !room.has_screen.load(Ordering::Relaxed) {
+                                    room.log("Display: an diesem Lautsprecher gibt es keins");
+                                } else if !m.page.is_empty() {
+                                    room.send_json(serde_json::json!({ "type": "display", "page": m.page }));
+                                    room.log(format!("Display: Seite {} (von IDA)", m.page));
+                                } else {
                                     room.send_json(serde_json::json!({ "type": "display", "until": m.until }));
                                     room.log(if m.until > 0 { "Display: an (von IDA)".to_string() } else { "Display: wieder normal".to_string() });
-                                } else {
-                                    room.log("Display: an diesem Lautsprecher gibt es keins");
                                 }
                             }
                             "end" => {

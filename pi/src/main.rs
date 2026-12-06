@@ -59,6 +59,8 @@ struct Inner {
     touch_until: Option<Instant>,
     /// Display an bis (von IDA: „zeig das bis …“), Unix-Zeit in Sekunden
     ai_until: Option<u64>,
+    /// IDA will eine bestimmte Seite zeigen (`display.page`), wartet auf das nächste Bild
+    page_req: Option<String>,
     /// Einstellungsmenü am Display (offen = Some)
     menu: Option<menu::Menu>,
     /// letzter Status (wie auf der Verwaltungsseite), für das Menü
@@ -181,7 +183,12 @@ fn on_station_msg(app: &App, v: &Value) {
         Some("display") => {
             let until = v["until"].as_u64().unwrap_or(0);
             let mut a = app.lock().unwrap();
-            if until > unix_now() {
+            if let Some(page) = v["page"].as_str().filter(|p| !p.is_empty()) {
+                // Seite zeigen (und nachts das Display kurz wecken); „wieder normal“ gibt es hier nicht
+                a.page_req = Some(page.to_string());
+                a.touch_until = Some(now + Duration::from_secs(120));
+                tracing::info!("Display: Seite {page} (IDA)");
+            } else if until > unix_now() {
                 a.ai_until = Some(until);
                 tracing::info!("Display: an bis {until} (IDA)");
             } else {
@@ -584,6 +591,16 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             let (pos, sliding) = {
                 let mut a = app.lock().unwrap();
                 a.pager.update(&list, fw, now);
+                if let Some(req) = a.page_req.take() {
+                    match pages::PageId::from_name(&req) {
+                        Some(to) => {
+                            if !a.pager.show(&list, to, fw, now) {
+                                tracing::info!("Display: Seite {req} gibt es gerade nicht");
+                            }
+                        }
+                        None => tracing::info!("Display: unbekannte Seite {req}"),
+                    }
+                }
                 (a.pager.pos(&list, fw, now), a.pager.moving(now))
             };
             if !on {
@@ -963,8 +980,13 @@ mod tests {
         on_station_msg(&app, &json!({"type": "display", "until": unix_now() + 600}));
         assert!(app.lock().unwrap().ai_until.is_some());
         on_station_msg(&app, &json!({"type": "display", "until": 0}));
-        let a = app.lock().unwrap();
+        let mut a = app.lock().unwrap();
         assert!(a.ai_until.is_none() && a.touch_until.is_none());
+        drop(a);
+        on_station_msg(&app, &json!({"type": "display", "page": "timer"}));
+        a = app.lock().unwrap();
+        assert_eq!(a.page_req.as_deref(), Some("timer"));
+        assert!(a.touch_until.is_some(), "weckt das Display");
     }
 
     #[test]

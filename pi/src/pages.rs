@@ -14,6 +14,21 @@ pub enum PageId {
     Media,
 }
 
+/// Von IDA auf eine Seite gestellt („zeig Spotify“, „wie lange läuft der Timer“): so lange bleibt sie, dann zurück
+pub const REMOTE_RETURN: Duration = Duration::from_secs(90);
+
+impl PageId {
+    /// Seitenname aus dem Befehl von IDA (`display.page`)
+    pub fn from_name(n: &str) -> Option<PageId> {
+        match n.trim().to_lowercase().as_str() {
+            "clock" | "uhr" => Some(PageId::Clock),
+            "timer" => Some(PageId::Timer),
+            "media" | "spotify" | "musik" => Some(PageId::Media),
+            _ => None,
+        }
+    }
+}
+
 /// Nach so langer Zeit ohne Antippen geht ein von selbst geöffneter Timer zurück zur Seite davor
 pub const AUTO_RETURN: Duration = Duration::from_secs(90);
 /// So lange gleitet eine Seite ins Ziel
@@ -104,6 +119,20 @@ impl Pager {
         self.cur = to;
         self.drag = None;
         self.slide = (from.abs() > 0.001).then_some((from, now));
+    }
+
+    /// IDA zeigt eine Seite: hin gleiten und nach `REMOTE_RETURN` ohne Antippen zurück zur Seite davor
+    /// (nicht, wenn es keine andere Seite davor gab). Gibt es die Seite nicht, passiert nichts (false).
+    pub fn show(&mut self, list: &[PageId], to: PageId, w: usize, now: Instant) -> bool {
+        if !list.contains(&to) {
+            return false;
+        }
+        let before = self.cur;
+        // schon eine IDA-Seite offen: zurück geht es weiter zur ursprünglichen
+        let back = self.return_to.map(|(p, _)| p).unwrap_or(before);
+        self.go(list, to, w, now);
+        self.return_to = (back != to).then_some((back, now + REMOTE_RETURN));
+        true
     }
 
     /// Jedes Bild: auf neue und verschwundene Seiten reagieren, von selbst zurückgehen.
@@ -239,6 +268,27 @@ mod tests {
         p.drag(&l, 500.0, W, t);
         p.release(&l, 500.0, 0.5, W, t);
         assert_eq!(p.cur, PageId::Timer);
+    }
+
+    #[test]
+    fn ida_zeigt_seite_und_geht_zurueck() {
+        let now = Instant::now();
+        let l = list(true, true);
+        let mut p = Pager { cur: PageId::Media, last: l.clone(), ..Default::default() };
+        assert!(!p.show(&list(false, true), PageId::Timer, W, now), "ohne Timer keine Timer-Seite");
+        assert_eq!(p.cur, PageId::Media);
+        assert!(p.show(&l, PageId::Timer, W, now));
+        assert_eq!(p.cur, PageId::Timer);
+        p.update(&l, W, now + REMOTE_RETURN - Duration::from_secs(1));
+        assert_eq!(p.cur, PageId::Timer);
+        p.update(&l, W, now + REMOTE_RETURN + Duration::from_secs(1));
+        assert_eq!(p.cur, PageId::Media, "nach 90 s zurück zu Spotify");
+        // auf der gleichen Seite: nichts zu tun
+        let mut q = Pager { cur: PageId::Clock, last: l.clone(), ..Default::default() };
+        assert!(q.show(&l, PageId::Clock, W, now));
+        assert!(q.return_to.is_none());
+        assert_eq!(PageId::from_name("Spotify"), Some(PageId::Media));
+        assert_eq!(PageId::from_name("nix"), None);
     }
 
     #[test]
