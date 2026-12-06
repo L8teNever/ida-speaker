@@ -19,6 +19,25 @@ if (-not $admin) {
 
 Write-Host "`n=== IDA Station: SD-Karte beschreiben ===`n" -ForegroundColor Cyan
 
+if (-not ('IdaRaw' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System; using System.IO; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class IdaRaw {
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr inb, uint inSize, IntPtr outb, uint outSize, out uint ret, IntPtr ov);
+    public static FileStream Open(string path) {
+        SafeFileHandle h = CreateFile(path, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0x80000000u, IntPtr.Zero);  // lesen+schreiben, WRITE_THROUGH
+        if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "Oeffnen von " + path);
+        uint ret; DeviceIoControl(h, 0x00090083u, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);   // FSCTL_ALLOW_EXTENDED_DASD_IO
+        DeviceIoControl(h, 0x00090018u, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);              // FSCTL_LOCK_VOLUME (falls doch ein Laufwerk da ist)
+        return new FileStream(h, FileAccess.ReadWrite, 1);
+    }
+}
+"@
+}
+
 # 1) Karte waehlen (nur Wechseldatentraeger, nie das System)
 $disks = @(Get-Disk | Where-Object { $_.BusType -in 'USB', 'SD', 'MMC' -and -not $_.IsSystem -and -not $_.IsBoot -and $_.Size -ge 3GB -and $_.Size -le 300GB })
 if (-not $disks.Count) { Write-Host "Keine SD-Karte gefunden. Karte in den Kartenleser stecken und den Befehl noch einmal ausfuehren." -ForegroundColor Red; return }
@@ -56,14 +75,17 @@ try {
     # Karte leeren: diskpart "clean" entfernt auch Laufwerke, die Windows sonst vor dem Schreiben schuetzt
     $dp = Join-Path $env:TEMP 'ida-diskpart.txt'
     "select disk $n`r`nattributes disk clear readonly noerr`r`nonline disk noerr`r`nclean`r`nrescan`r`n" | Set-Content -Path $dp -Encoding ASCII
+    & mountvol.exe /N | Out-Null     # Windows soll waehrend des Schreibens keine neuen Laufwerke einbinden
     $dpOut = & diskpart.exe /s $dp 2>&1
     Remove-Item $dp -ErrorAction SilentlyContinue
-    if ($LASTEXITCODE -ne 0) { throw "diskpart konnte die Karte nicht leeren: $($dpOut -join ' ')" }
+    if ($LASTEXITCODE -ne 0 -or ($dpOut -join ' ') -match 'Fehler|error') { Write-Host ($dpOut -join "`n") -ForegroundColor DarkGray }
+    if ($LASTEXITCODE -ne 0) { throw "diskpart konnte die Karte nicht leeren." }
     Start-Sleep -Seconds 2
 
     $in = [IO.File]::OpenRead($gz)
     $gs = New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)
-    $out = New-Object IO.FileStream("\\.\PhysicalDrive$n", [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite, 4194304, [IO.FileOptions]::WriteThrough)
+    $out = [IdaRaw]::Open("\\.\PhysicalDrive$n")
+    $pos = 0L
     $buf = New-Object byte[] 4194304
     $last = Get-Date
     try {
@@ -73,7 +95,8 @@ try {
             if ($got -eq 0) { break }
             $w = [int]([math]::Ceiling($got / 512.0) * 512)
             if ($w -gt $got) { [Array]::Clear($buf, $got, $w - $got) }
-            $out.Write($buf, 0, $w)
+            try { $out.Write($buf, 0, $w) } catch { throw "Schreiben bei $([math]::Round($pos / 1MB)) MB fehlgeschlagen: $($_.Exception.Message)" }
+            $pos += $w
             if (((Get-Date) - $last).TotalSeconds -ge 1) {
                 $last = Get-Date
                 Write-Progress -Activity "Schreibe auf die SD-Karte" -PercentComplete ([math]::Min(99, [math]::Floor($in.Position * 100 / $in.Length)))
@@ -83,6 +106,7 @@ try {
         $out.Flush($true)
     } finally { $out.Dispose(); $gs.Dispose(); $in.Dispose() }
     Write-Progress -Activity "Schreibe auf die SD-Karte" -Completed
+    & mountvol.exe /E | Out-Null     # Automount wieder an, damit die Boot-Partition erscheint
 
     # 5) Einstellungen auf die Boot-Partition
     Write-Host "Lege die Einstellungen auf die Karte ..."
@@ -107,3 +131,4 @@ try {
     Write-Host "Fehler: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "Das geladene Image bleibt 1 Stunde liegen, ein neuer Versuch laedt es nicht noch einmal." -ForegroundColor Yellow
 }
+& mountvol.exe /E | Out-Null
