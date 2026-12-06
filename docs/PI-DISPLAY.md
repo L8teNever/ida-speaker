@@ -42,6 +42,17 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 - **Imager:** `rpi-imager --repo …/pi-latest/os-list.json` zeigt „IDA Station“ mit WLAN-Einstellungen.
 - Später: USB-Rahmenprotokoll, Gateway, Hotspot, IDA-Einbindung (wie in den Phasen unten).
 
+## Stand pi-station 0.4 / Firmware 0.6 (2026-12-06)
+
+- **Ton über den Pi** (Phase 1 und 2, als Laufzeit-Schalter statt zweiter Firmware): Einstellung `via_pi` auf dem
+  Board, Rahmen wie unten (0x01–0x04) plus 0x05 = Zustand/Herzschlag vom Pi (jede Sekunde). Einstellungen bleiben
+  Textzeilen, Logs ebenfalls (keine 0x20-Rahmen). Firmware: `linkusb.c`, Pi: `pi/src/gateway.rs` (WebSocket zum Server,
+  hello zuerst und nur einmal je Verbindung, neu verbinden bei Board-Neustart) und `pi/src/usb.rs` (Rahmen, Schreib-Thread).
+- WLAN-Notbetrieb: ohne Herzschlag vom Pi wechselt das Board nach 60 s ins eigene WLAN, zurück, sobald der Pi sich meldet.
+- Verwaltungsseite: Schalter „Ton über den Pi“ (Standard an), Zeile „Ton über den Pi“ in der Übersicht.
+- **Ungemessen:** USB-Durchsatz und Aussetzer am echten Board (Phase 0). Getestet nur mit simuliertem Board (pty,
+  10 s Ton je Richtung) und Attrappen-Server.
+
 ## Stand pi-station 0.3 / Firmware 0.5 (2026-12-06)
 
 - Das Board bleibt im eigenen WLAN (kein USB-Audio, kein Gateway). Über USB laufen nur Einstellungen, Logs und der

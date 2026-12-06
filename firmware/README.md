@@ -167,3 +167,15 @@ oder `setup`; `level` ist die Ring-Helligkeit (Nachtmodus). Die IDA Station (`pi
 
 Start-Wächter: Hängt das Anlegen der Mikrofon-Kette (esp-sr) länger als 25 s, startet das Board neu; nach zwei Hängern in
 Folge startet es einmal ohne Mikrofon (nur Tasten), damit WLAN und Server trotzdem laufen.
+
+## Ton über den Pi (ab Firmware 0.6)
+
+Mit der Einstellung `via_pi` (per USB: `{"cmd":"set","via_pi":true}`, die IDA Station setzt sie selbst) läuft alles
+über das USB-Kabel zum Pi statt über das WLAN des Boards: Mikrofon, Wiedergabe und dieselben JSON-Nachrichten wie über
+den WebSocket. Der Pi reicht sie an den Server weiter. Rahmenformat in `main/linkusb.h`; Einstellungen, Ring-Meldungen
+und Logs bleiben Textzeilen auf derselben Leitung.
+
+- Das Board braucht dann kein eigenes WLAN und keinen Server-Eintrag.
+- Kommt eine Minute lang kein Herzschlag vom Pi (abgesteckt, Station aus), startet das Board einmal im
+  WLAN-Notbetrieb (nur wenn ein WLAN eingetragen ist). Meldet sich der Pi wieder, geht es zurück in den Pi-Betrieb.
+- `get` meldet `via_pi` (Einstellung) und `transport` (`usb` oder `wlan`, was gerade läuft).

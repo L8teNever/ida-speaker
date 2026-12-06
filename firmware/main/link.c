@@ -15,6 +15,7 @@
 #include "freertos/message_buffer.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "linkusb.h"
 
 static const char *TAG = "link";
 
@@ -191,6 +192,11 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
     cJSON_PrintPreallocated(h, s_hello, sizeof(s_hello), false);
     cJSON_Delete(h);
 
+    if (lu_active()) { // Ton über den Pi: kein WebSocket, der Pi verbindet
+        lu_link_start(s_hello, on_text, on_pcm, on_state);
+        return;
+    }
+
     // "192.168.178.10" → ws://192.168.178.10:8080/board, "host:1234" → ws://host:1234/board,
     // "wss://speaker.example.com/board" bleibt so, "https://speaker.example.com" → wss://speaker.example.com/board
     static char uri[160];
@@ -241,25 +247,42 @@ void link_start(const settings_t *s, const char *wake_name, link_text_cb_t on_te
 
 bool link_connected(void)
 {
+    if (lu_active()) {
+        return lu_connected();
+    }
     return s_ws && s_connected && esp_websocket_client_is_connected(s_ws);
 }
 
 link_problem_t link_problem(void)
 {
+    if (lu_active()) {
+        return lu_problem();
+    }
     return link_connected() ? LINK_OK : s_problem;
 }
 
 const char *link_error(void)
 {
+    if (lu_active()) {
+        return lu_error();
+    }
     return s_error;
 }
 
 void link_send_json(const char *json)
 {
+    if (lu_active()) {
+        lu_send_json(json);
+        return;
+    }
     tx_push('t', json, strlen(json));
 }
 
 void link_send_pcm(const int16_t *pcm, size_t samples)
 {
+    if (lu_active()) {
+        lu_send_pcm(pcm, samples);
+        return;
+    }
     tx_push('b', pcm, samples * sizeof(int16_t));
 }

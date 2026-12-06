@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "linkusb.h"
 #include "net.h"
 #include "nvs_flash.h"
 #include "player.h"
@@ -62,6 +63,12 @@ static const char *volatile s_ring = "connecting";
 static int64_t now_ms(void)
 {
     return esp_timer_get_time() / 1000;
+}
+
+// Netz da? Bei Ton über den Pi (USB) braucht das Board kein eigenes WLAN.
+static bool net_ok(void)
+{
+    return lu_active() || net_connected();
 }
 
 static bool server_active(void)
@@ -370,7 +377,7 @@ static void show_problem(int64_t t, int64_t since)
 {
     int count = 0;
     bool fast = false;
-    if (!net_connected()) {
+    if (!net_ok()) {
         switch (net_problem()) {
         case NET_NO_AP: count = 1; break;
         case NET_AUTH: count = 1; fast = true; break;
@@ -482,7 +489,7 @@ static void leds_update(void)
 {
     static int64_t offline_since;
     int64_t t = now_ms();
-    bool online = net_connected() && link_connected();
+    bool online = net_ok() && link_connected();
     if (online || offline_since == 0) {
         offline_since = t;
     }
@@ -624,7 +631,8 @@ void app_main(void)
 
     settings_t s;
     settings_load(&s);
-    bool setup = settings_flag("setup") || !settings_complete(&s) || (board_buttons() & BOARD_BTN_MAIN);
+    // Ton über den Pi: WLAN und Server braucht das Board nicht, ins Setup nur auf Tastendruck
+    bool setup = settings_flag("setup") || (!lu_active() && !settings_complete(&s)) || (board_buttons() & BOARD_BTN_MAIN);
     if (setup) {
         settings_set_flag("setup", false);
         board_led_fill(LED_LEVEL, 0, LED_LEVEL); // lila: Setup
@@ -642,9 +650,13 @@ void app_main(void)
     board_led_fill(0, 0, 0);
     board_led_set(0, LED_LEVEL / 3, LED_LEVEL / 3, LED_LEVEL / 3); // weiß: verbindet (rot nur bei Fehlern)
     board_led_show();
-    bool ok = net_connect(&s, settings_flag("wifi_ok") ? 15000 : FIRST_WIFI_WAIT_MS);
-    if (ok) {
+    bool ok = lu_active() || net_connect(&s, settings_flag("wifi_ok") ? 15000 : FIRST_WIFI_WAIT_MS);
+    if (lu_active()) {
+        // kein WLAN: der Pi reicht alles weiter
+    } else if (ok) {
         settings_set_flag("wifi_ok", true);
+    } else if (settings_flag("via_pi")) {
+        ESP_LOGW(TAG, "WLAN-Notbetrieb: \"%s\" geht (noch) nicht, versuche weiter", s.ssid); // kein Setup, der Pi kommt wieder
     } else if (!settings_flag("wifi_ok")) {
         // Neue Einstellungen und nie verbunden: wohl Tippfehler im Passwort → zurück ins Setup
         ESP_LOGW(TAG, "WLAN \"%s\" geht nicht, zurück ins Setup", s.ssid);
@@ -658,7 +670,7 @@ void app_main(void)
     for (;;) {
         // Wächter: Verbindung hängt fest (schwaches WLAN, Internet weg) → erst WLAN anstoßen, dann neu starten
         int64_t t = now_ms();
-        if (net_connected()) {
+        if (net_ok()) {
             wifi_at = t;
         } else if (t - wifi_at > WIFI_KICK_MS) {
             net_kick();

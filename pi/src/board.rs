@@ -16,19 +16,31 @@ pub fn reprovision() {
     GEN.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Server und Schlüssel für Boards (aus /etc/ida/board.json, geschrieben von ida-setup oder der Verwaltungsseite).
-pub fn config() -> (String, String) {
-    let v: Value = std::fs::read_to_string(BOARD_JSON).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let server = v["server"].as_str().filter(|s| !s.is_empty()).unwrap_or(DEFAULT_SERVER).to_string();
-    (server, v["token"].as_str().unwrap_or("").to_string())
+/// Einstellungen für Boards (aus /etc/ida/board.json, geschrieben von ida-setup oder der Verwaltungsseite).
+pub struct BoardConfig {
+    pub server: String,
+    pub token: String,
+    /// Ton über den Pi (USB) statt über das WLAN des Boards; Standard an
+    pub via_pi: bool,
 }
 
-pub fn save_config(server: &str, token: &str) -> Result<(), String> {
-    let (old_server, old_token) = config();
-    let server = if server.trim().is_empty() { old_server } else { server.trim().to_string() };
-    let token = if token.trim().is_empty() { old_token } else { token.trim().to_string() };
+pub fn config_full() -> BoardConfig {
+    let v: Value = std::fs::read_to_string(BOARD_JSON).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    BoardConfig {
+        server: v["server"].as_str().filter(|s| !s.is_empty()).unwrap_or(DEFAULT_SERVER).to_string(),
+        token: v["token"].as_str().unwrap_or("").to_string(),
+        via_pi: v["via_pi"].as_bool().unwrap_or(true),
+    }
+}
+
+/// Leere Felder bleiben, wie sie sind; `via_pi` None = unverändert.
+pub fn save_config(server: &str, token: &str, via_pi: Option<bool>) -> Result<(), String> {
+    let old = config_full();
+    let server = if server.trim().is_empty() { old.server } else { server.trim().to_string() };
+    let token = if token.trim().is_empty() { old.token } else { token.trim().to_string() };
+    let via_pi = via_pi.unwrap_or(old.via_pi);
     std::fs::create_dir_all("/etc/ida").map_err(|e| e.to_string())?;
-    crate::sys::write_secret(BOARD_JSON, &json!({"server": server, "token": token}).to_string())?;
+    crate::sys::write_secret(BOARD_JSON, &json!({"server": server, "token": token, "via_pi": via_pi}).to_string())?;
     reprovision();
     Ok(())
 }
@@ -292,17 +304,22 @@ pub async fn provision_loop(status: impl Fn(String) + Send + 'static, room: impl
             }
             Err(_) => continue,
         };
-        let (server, token) = config();
+        let cfg = config_full();
         let room = room();
         let wifi = pi_wifi().await;
-        let set = wanted_changes(&info, &server, &token, &room, wifi.as_ref());
+        let set = wanted_changes(&info, &cfg.server, &cfg.token, &room, wifi.as_ref(), cfg.via_pi);
         if set.is_empty() {
             done = Some((opened, generation));
             fails = 0;
             sets = 0;
             let mic = if info["mic"] == false { ", ohne Mikrofon (Start hing, siehe Board-Log)" } else { "" };
+            let way = match info["transport"].as_str() {
+                Some("usb") => "Ton über den Pi",
+                Some(_) if info["via_pi"] == true => "WLAN-Notbetrieb (Pi kam nicht)",
+                _ => "Ton über eigenes WLAN",
+            };
             status(format!(
-                "Board {} (Firmware {}, Raum {}{mic}): WLAN {}, Server {}",
+                "Board {} (Firmware {}, Raum {}{mic}, {way}): WLAN {}, Server {}",
                 info["id"].as_str().unwrap_or("?"),
                 info["fw"].as_str().unwrap_or("?"),
                 info["room"].as_str().filter(|r| !r.is_empty()).unwrap_or("–"),
@@ -344,8 +361,12 @@ pub async fn provision_loop(status: impl Fn(String) + Send + 'static, room: impl
 }
 
 /// Was dem Board fehlt oder anders ist als beim Pi. Leer = alles passt.
-pub fn wanted_changes(info: &Value, server: &str, token: &str, room: &str, wifi: Option<&(String, String)>) -> serde_json::Map<String, Value> {
+pub fn wanted_changes(info: &Value, server: &str, token: &str, room: &str, wifi: Option<&(String, String)>, via_pi: bool) -> serde_json::Map<String, Value> {
     let mut set = serde_json::Map::new();
+    // Ton über den Pi kennt erst Firmware 0.6 (Feld "via_pi" in info); ältere Boards nicht danach fragen
+    if info.get("via_pi").is_some() && info["via_pi"] != via_pi {
+        set.insert("via_pi".into(), json!(via_pi));
+    }
     if info["server"] != server {
         set.insert("server".into(), json!(server));
     }
@@ -402,11 +423,16 @@ mod tests {
     fn changes() {
         let info = json!({"ssid": "Netz", "has_pass": true, "server": "wss://a/b", "has_token": true, "room": ""});
         let wifi = ("Netz".to_string(), "geheim".to_string());
-        let c = wanted_changes(&info, "wss://a/b", "t", "simon", Some(&wifi));
+        let c = wanted_changes(&info, "wss://a/b", "t", "simon", Some(&wifi), true);
         assert_eq!(c.get("room").unwrap(), "simon");
         assert_eq!(c.get("ssid").unwrap(), "Netz"); // mitgeschickt, sonst lehnt das Board ab
         assert!(!c.contains_key("pass")); // Passwort bleibt auf dem Board
         let info = json!({"ssid": "Netz", "has_pass": true, "server": "wss://a/b", "has_token": true, "room": "simon"});
-        assert!(wanted_changes(&info, "wss://a/b", "t", "simon", Some(&wifi)).is_empty());
+        assert!(wanted_changes(&info, "wss://a/b", "t", "simon", Some(&wifi), true).is_empty());
+        // alte Firmware ohne "via_pi": nichts verlangen, sonst endloses "set"
+        assert!(!wanted_changes(&info, "wss://a/b", "t", "simon", Some(&wifi), true).contains_key("via_pi"));
+        let mut new = info.clone();
+        new["via_pi"] = json!(false);
+        assert_eq!(wanted_changes(&new, "wss://a/b", "t", "simon", Some(&wifi), true).get("via_pi").unwrap(), true);
     }
 }

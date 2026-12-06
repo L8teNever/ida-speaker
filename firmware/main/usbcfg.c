@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "audio_in.h"
 #include "link.h"
+#include "linkusb.h"
 #include "net.h"
 #include "settings.h"
 
@@ -87,6 +88,8 @@ static void cmd_get(void)
     }
     cJSON_AddBoolToObject(o, "server_ok", link_connected());
     cJSON_AddBoolToObject(o, "mic", audio_in_running());
+    cJSON_AddBoolToObject(o, "via_pi", settings_flag("via_pi"));
+    cJSON_AddStringToObject(o, "transport", lu_active() ? "usb" : "wlan");
     static const char *const NET[] = {"ok", "verbindet", "nicht gefunden", "Passwort falsch"};
     static const char *const LINK[] = {"ok", "verbindet", "nicht erreichbar", "lässt nicht rein", "Speicher voll"};
     cJSON_AddStringToObject(o, "wifi_state", NET[net_problem()]);
@@ -169,14 +172,25 @@ static void cmd_set(cJSON *m)
     if (token[0]) {
         snprintf(s.token, sizeof(s.token), "%s", token);
     }
-    if (!settings_complete(&s)) {
+    cJSON *vp = cJSON_GetObjectItem(m, "via_pi");
+    bool via_pi = cJSON_IsBool(vp) ? cJSON_IsTrue(vp) : settings_flag("via_pi");
+    // Ton über den Pi braucht kein WLAN und keinen Server auf dem Board (das macht der Pi)
+    if (!via_pi && !settings_complete(&s)) {
         reply_simple("set", false, "WLAN und Server müssen ausgefüllt sein");
         return;
     }
+    settings_t old;
+    settings_load(&old);
+    bool wifi_same = strcmp(old.ssid, s.ssid) == 0 && strcmp(old.password, s.password) == 0;
+    bool wifi_ok = settings_flag("wifi_ok");
     if (!settings_save(&s)) {
         reply_simple("set", false, "Speichern fehlgeschlagen");
         return;
     }
+    if (wifi_same && wifi_ok) {
+        settings_set_flag("wifi_ok", true); // WLAN unverändert: es hat schon geklappt (sonst droht das Setup)
+    }
+    settings_set_flag("via_pi", via_pi);
     settings_set_flag("setup", false);
     reply_simple("set", true, NULL);
     ESP_LOGW(TAG, "Neue Einstellungen per USB, starte neu");
@@ -214,36 +228,102 @@ static void handle_line(char *line)
     cJSON_Delete(m);
 }
 
+// Empfang: Rahmen vom Pi (linkusb.h) und Textzeilen (Befehle) auf derselben Leitung. Erst nach Rahmen suchen,
+// denn PCM enthält jedes Byte (auch Zeilenenden). Kaputter Rahmen: nur das erste Magic-Byte verwerfen, neu suchen.
+static char s_line[LINE_MAX_LEN];
+static size_t s_line_len;
+static bool s_line_overflow;
+static uint8_t s_frame[LU_MAX + 6];
+static size_t s_frame_len; // gesammelte Bytes des laufenden Rahmens (ab Magic), 0 = keiner
+
+static void text_byte(uint8_t b)
+{
+    char c = (char)b;
+    if (c == '\n' || c == '\r') {
+        if (s_line_len > 0 && !s_line_overflow) {
+            s_line[s_line_len] = 0;
+            handle_line(s_line);
+        }
+        s_line_len = 0;
+        s_line_overflow = false;
+    } else if (s_line_len < sizeof(s_line) - 1) {
+        s_line[s_line_len++] = c;
+    } else {
+        s_line_overflow = true;
+    }
+}
+
+// Prüft den gesammelten Anfang (beginnt mit Magic): 0 = es fehlen noch Bytes, >0 = Länge des fertigen Rahmens,
+// -1 = kein gültiger Rahmen
+static int frame_check(void)
+{
+    if (s_frame_len >= 2 && s_frame[1] != LU_MAGIC1) {
+        return -1;
+    }
+    if (s_frame_len < 5) {
+        return 0;
+    }
+    size_t len = s_frame[3] | (size_t)s_frame[4] << 8;
+    if (len > LU_MAX) {
+        return -1;
+    }
+    if (s_frame_len < len + 6) {
+        return 0;
+    }
+    return lu_crc8(s_frame + 2, len + 3, 0) == s_frame[5 + len] ? (int)(len + 6) : -1;
+}
+
+// Alles vor dem nächsten Magic-Byte ist Text; den Rest nach vorn schieben
+static void frame_drop(size_t n)
+{
+    size_t i = n;
+    while (i < s_frame_len && s_frame[i] != LU_MAGIC0) {
+        text_byte(s_frame[i++]);
+    }
+    memmove(s_frame, s_frame + i, s_frame_len - i);
+    s_frame_len -= i;
+}
+
+static void rx_byte(uint8_t b)
+{
+    if (s_frame_len == 0 && b != LU_MAGIC0) {
+        text_byte(b);
+        return;
+    }
+    s_frame[s_frame_len++] = b;
+    while (s_frame_len > 0) {
+        int r = frame_check();
+        if (r == 0) {
+            return;
+        }
+        if (r > 0) {
+            lu_on_frame(s_frame[2], s_frame + 5, (size_t)r - 6);
+            frame_drop((size_t)r);
+        } else {
+            text_byte(s_frame[0]); // nur das erste Byte verwerfen (als Text), dahinter neu suchen
+            frame_drop(1);
+        }
+    }
+}
+
 static void usbcfg_task(void *arg)
 {
-    static char line[LINE_MAX_LEN];
-    size_t len = 0;
-    bool overflow = false;
     reply_simple("ready", true, NULL);
+    static uint8_t buf[512];
     for (;;) {
-        uint8_t buf[64];
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), portMAX_DELAY);
         for (int i = 0; i < n; i++) {
-            char c = (char)buf[i];
-            if (c == '\n' || c == '\r') {
-                if (len > 0 && !overflow) {
-                    line[len] = 0;
-                    handle_line(line);
-                }
-                len = 0;
-                overflow = false;
-            } else if (len < sizeof(line) - 1) {
-                line[len++] = c;
-            } else {
-                overflow = true;
-            }
+            rx_byte(buf[i]);
         }
     }
 }
 
 void usbcfg_start(void)
 {
-    usb_serial_jtag_driver_config_t cfg = {.rx_buffer_size = 1024, .tx_buffer_size = 2048};
+    lu_init();
+    // Ton über den Pi: größere Puffer (Mikrofon und Wiedergabe je 32 KB/s), der Lese-Task vor dem Mikrofon
+    bool pi = lu_active();
+    usb_serial_jtag_driver_config_t cfg = {.rx_buffer_size = pi ? 8192 : 1024, .tx_buffer_size = pi ? 8192 : 2048};
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) {
         ESP_LOGE(TAG, "USB-Treiber fehlt, Einstellungen nur über den Hotspot");
         return;
@@ -251,5 +331,5 @@ void usbcfg_start(void)
     // Logs und Antworten laufen dann über den Treiber (gepuffert, blockiert nicht ohne Host)
     usb_serial_jtag_vfs_use_driver();
     s_ready = true;
-    xTaskCreate(usbcfg_task, "usbcfg", 6144, NULL, 3, NULL);
+    xTaskCreate(usbcfg_task, "usbcfg", 6144, NULL, pi ? 7 : 3, NULL);
 }

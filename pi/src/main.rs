@@ -3,6 +3,7 @@
 //! Display mit dem echten Zustand des LED-Rings (kommt ab Firmware 0.5 per USB vom Board).
 
 mod board;
+mod gateway;
 mod screen;
 mod sys;
 mod usb;
@@ -93,6 +94,10 @@ async fn main() {
         sys::wifi_watchdog().await;
     });
     {
+        // Ton über den Pi: Rahmen vom Board → Gateway → Server
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        usb::set_sink(tx);
+        tokio::spawn(gateway::run(gateway::UsbIo, rx));
         let a = app.clone();
         usb::spawn(board::find_port, move |v| on_ring(&a, v));
     }
@@ -196,12 +201,13 @@ async fn status(State(app): State<App>) -> Json<Value> {
     let shown = shown(&app.lock().unwrap(), Instant::now());
     v["display"] = json!(shown.map(|s| s.mode).unwrap_or_else(|| "idle".into()));
     v["board_msg"] = json!(app.lock().unwrap().board_msg.clone());
+    v["gateway"] = json!(gateway::status());
     Json(v)
 }
 
 async fn board_cfg_get() -> Json<Value> {
-    let (server, token) = board::config();
-    Json(json!({"server": server, "has_token": !token.is_empty()}))
+    let c = board::config_full();
+    Json(json!({"server": c.server, "has_token": !c.token.is_empty(), "via_pi": c.via_pi}))
 }
 
 #[derive(Deserialize)]
@@ -210,9 +216,10 @@ struct BoardCfg {
     server: String,
     #[serde(default)]
     token: String,
+    via_pi: Option<bool>,
 }
 async fn board_cfg_set(Json(c): Json<BoardCfg>) -> Res {
-    board::save_config(&c.server, &c.token).map_err(bad)?;
+    board::save_config(&c.server, &c.token, c.via_pi).map_err(bad)?;
     Ok(Json(json!({"ok": true})))
 }
 
