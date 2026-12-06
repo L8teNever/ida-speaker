@@ -32,7 +32,7 @@ jobs:
           idf.py set-target esp32s3
           idf.py build
           idf.py merge-bin -o ida-board-full.bin
-          cp build/ida-board-full.bin build/ida-board.bin ..
+          cp build/ida-board-full.bin build/ida-board.bin build/ida-board.elf ..
           version="$(cat version.txt)"
           case "$GITHUB_REF" in refs/tags/fw-v*) version="${GITHUB_REF#refs/tags/fw-v}";; esac
           sh ../flasher/pack-firmware.sh build ../flasher-fw "$version"
@@ -42,6 +42,11 @@ jobs:
           path: |
             ida-board-full.bin
             ida-board.bin
+      # Symboldatei, um Absturz-Backtraces vom Board aufzulösen (xtensa-esp32s3-elf-addr2line -pfiaC -e ida-board.elf …)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ida-board-elf
+          path: ida-board.elf
       - uses: actions/upload-artifact@v4
         with:
           name: flasher-fw
