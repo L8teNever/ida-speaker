@@ -8,6 +8,7 @@ command -v jq >/dev/null 2>&1 || exit 0
 TMP=$(mktemp); sed '1s/^\xEF\xBB\xBF//' "$F" > "$TMP"
 if ! jq -e . "$TMP" >/dev/null 2>&1; then echo "ida-setup.json ist kein gültiges JSON, Datei bleibt liegen" >&2; rm -f "$TMP"; exit 1; fi
 j() { jq -r "$1 // empty" "$TMP" 2>/dev/null | tr -d '\r'; }
+BSERVER=$(j .server); BTOKEN=$(j .token)
 HOST=$(j .hostname); SSID=$(j .ssid); PASS=$(j .password); COUNTRY=$(j .country); ROOM=$(j .room)
 
 if [ -n "$COUNTRY" ]; then
@@ -17,6 +18,11 @@ rfkill unblock wifi 2>/dev/null || true
 if [ -n "$HOST" ]; then
   hostnamectl set-hostname "$HOST" 2>/dev/null || echo "$HOST" > /etc/hostname
   sed -i "s/127.0.1.1.*/127.0.1.1\t$HOST/" /etc/hosts
+fi
+if [ -n "$BSERVER" ] || [ -n "$BTOKEN" ]; then
+  mkdir -p /etc/ida
+  jq -n --arg s "$BSERVER" --arg t "$BTOKEN" '{server:$s,token:$t}' > /etc/ida/board.json
+  chmod 600 /etc/ida/board.json
 fi
 [ -n "$ROOM" ] && { mkdir -p /etc/ida; printf '%s' "$ROOM" > /etc/ida/room; }
 if [ -n "$SSID" ]; then

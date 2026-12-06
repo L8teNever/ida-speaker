@@ -7,6 +7,8 @@ param(
     [string]$HostName = "ida-station",
     [string]$Room = "",
     [string]$Country = "DE",
+    [string]$Server = "",
+    [string]$BoardToken = "",
     [string]$Url = "https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/ida-station.img.gz"
 )
 $ErrorActionPreference = 'Stop'
@@ -56,6 +58,8 @@ if ($Ssid) {
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
 }
 $setup = @{ hostname = $HostName; ssid = $Ssid; password = $plain; country = $Country.ToUpper(); room = $Room }
+if ($Server) { $setup.server = $Server }
+if ($BoardToken) { $setup.token = $BoardToken }
 
 Write-Host ""
 Write-Host ("ACHTUNG: '{0}' ({1} GB) wird komplett geloescht." -f $disk.FriendlyName, [math]::Round($disk.Size / 1GB)) -ForegroundColor Yellow

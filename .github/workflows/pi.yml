@@ -34,6 +34,8 @@ jobs:
         with:
           name: pi-station
           path: dl
+      - name: Binary fürs Release
+        run: cp dl/pi-station dl/pi-station-aarch64
       - name: espflash holen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,4 +67,5 @@ jobs:
             out/ida-station.img.xz.sha256
             out/os-list.json
             pi/image/flash-sd.ps1
+            dl/pi-station-aarch64
             pi/image/flash-sd.sh

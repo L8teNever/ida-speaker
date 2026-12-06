@@ -8,7 +8,7 @@ URL="https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/ida-st
 SSID=""; HOST="ida-station"; ROOM=""; COUNTRY="DE"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --ssid) SSID="$2"; shift 2;; --host) HOST="$2"; shift 2;; --room) ROOM="$2"; shift 2;;
+    --ssid) SSID="$2"; shift 2;; --host) HOST="$2"; shift 2;; --room) ROOM="$2"; shift 2;; --server) BSERVER="$2"; shift 2;; --token) BTOKEN="$2"; shift 2;;
     --country) COUNTRY="$2"; shift 2;; --url) URL="$2"; shift 2;; *) echo "Unbekannte Option $1"; exit 1;;
   esac
 done
@@ -60,7 +60,7 @@ sync
 
 # 4) Einstellungen auf die Boot-Partition
 json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
-SETUP="{\"hostname\":\"$(json "$HOST")\",\"ssid\":\"$(json "$SSID")\",\"password\":\"$(json "$PASS")\",\"country\":\"$(echo "$COUNTRY" | tr a-z A-Z)\",\"room\":\"$(json "$ROOM")\"}"
+SETUP="{\"hostname\":\"$(json "$HOST")\",\"ssid\":\"$(json "$SSID")\",\"password\":\"$(json "$PASS")\",\"country\":\"$(echo "$COUNTRY" | tr a-z A-Z)\",\"room\":\"$(json "$ROOM")\"$([ -n "${BSERVER:-}" ] && printf ',\"server\":\"%s\"' "$(json "$BSERVER")")$([ -n "${BTOKEN:-}" ] && printf ',\"token\":\"%s\"' "$(json "$BTOKEN")")}"
 echo "Lege die Einstellungen auf die Karte ..."
 if [ "$OS" = Darwin ]; then
   sleep 3; diskutil mountDisk "$DEV" >/dev/null || true; sleep 2

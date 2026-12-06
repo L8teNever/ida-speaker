@@ -29,6 +29,8 @@ struct Inner {
     room: String,
     /// kleine Hinweiszeile unter der Uhr (Adresse der Verwaltungsseite), leer = nichts
     hint: String,
+    /// Meldung des automatischen Einrichtens (Verwaltungsseite)
+    board_msg: String,
 }
 type App = Arc<Mutex<Inner>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -57,6 +59,8 @@ async fn main() {
         .route("/api/connect/pair", post(connect_pair))
         .route("/api/board", get(board_get))
         .route("/api/board/set", post(board_set))
+        .route("/api/board/config", get(board_cfg_get).post(board_cfg_set))
+        .route("/api/update", post(self_update))
         .route("/api/firmware", get(fw_list))
         .route("/api/firmware/flash", post(fw_flash))
         .route("/api/job", get(job))
@@ -67,7 +71,11 @@ async fn main() {
     let a = tokio::net::TcpListener::bind("0.0.0.0:8081").await.expect("Port 8081");
     tracing::info!("Verwaltung :8081");
     spawn_display(app.clone());
-    tokio::spawn(hint_loop(app));
+    tokio::spawn(hint_loop(app.clone()));
+    {
+        let (a1, a2) = (app.clone(), app.clone());
+        tokio::spawn(board::provision_loop(move |m| a1.lock().unwrap().board_msg = m, move || a2.lock().unwrap().room.clone()));
+    }
     axum::serve(a, admin).await.unwrap();
 }
 
@@ -137,7 +145,49 @@ async fn status(State(app): State<App>) -> Json<Value> {
     let room = app.lock().unwrap().room.clone();
     let mut v = sys::status(&room).await;
     v["board_port"] = json!(board::find_port());
+    v["board_msg"] = json!(app.lock().unwrap().board_msg.clone());
     Json(v)
+}
+
+async fn board_cfg_get() -> Json<Value> {
+    let (server, token) = board::config();
+    Json(json!({"server": server, "has_token": !token.is_empty()}))
+}
+
+#[derive(Deserialize)]
+struct BoardCfg {
+    #[serde(default)]
+    server: String,
+    #[serde(default)]
+    token: String,
+}
+async fn board_cfg_set(Json(c): Json<BoardCfg>) -> Res {
+    board::save_config(&c.server, &c.token).map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Neues pi-station aus dem Release holen und neu starten (ohne neue SD-Karte).
+async fn self_update() -> Res {
+    let url = "https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/pi-station-aarch64";
+    let bytes = reqwest::get(url)
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| bad(e.to_string()))?
+        .bytes()
+        .await
+        .map_err(|e| bad(e.to_string()))?;
+    if bytes.len() < 1_000_000 {
+        return Err(bad("Datei zu klein".into()));
+    }
+    let tmp = "/usr/local/bin/pi-station.new";
+    std::fs::write(tmp, &bytes).map_err(|e| bad(e.to_string()))?;
+    sys::run("chmod", &["755", tmp]).await.map_err(bad)?;
+    std::fs::rename(tmp, "/usr/local/bin/pi-station").map_err(|e| bad(e.to_string()))?;
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let _ = sys::run("systemctl", &["restart", "pi-station"]).await;
+    });
+    Ok(Json(json!({"ok": true, "msg": "Aktualisiert, startet neu"})))
 }
 
 async fn wifi_scan() -> Res {
