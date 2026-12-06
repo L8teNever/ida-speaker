@@ -42,6 +42,24 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 - **Imager:** `rpi-imager --repo …/pi-latest/os-list.json` zeigt „IDA Station“ mit WLAN-Einstellungen.
 - Später: USB-Rahmenprotokoll, Gateway, Hotspot, IDA-Einbindung (wie in den Phasen unten).
 
+## Stand pi-station 0.5 (2026-12-06, abends)
+
+- **Nachtmodus:** 22–7 Uhr ist das Display aus (Hintergrundbeleuchtung 0, Bild schwarz). Antippen weckt es für 5 Minuten
+  (jeder weitere Tipp verlängert), der erste Tipp drückt dabei keinen Knopf. Klingelt ein Wecker/Timer, geht es von selbst an.
+- **IDA weckt das Display:** Werkzeug `bildschirm_anzeigen` (IDA-PA, nur wenn das Ticket `display: true` hat): Server-Nachricht
+  `display { until }` (Unix-Sekunden; 0 = wieder normal). Bis dahin bleibt es auch nachts an, danach gilt wieder der Nachtmodus.
+- **Spotify-Screen:** Spielt Spotify im Raum, zeigt das Display statt der Uhr das Cover groß links, rechts Uhrzeit, Titel,
+  Künstler, Fortschritt (läuft auf dem Pi weiter) und Zurück / Play-Pause / Vor. Pausiert bleibt er 10 Minuten stehen.
+  Daten: Server-Nachricht `media { running, playing, track, artist, cover, duration_ms, position_ms }` bei jeder Änderung;
+  Tippen schickt `media { action: toggle | next | prev }` an den Server. Cover (JPEG von Spotify) lädt der Pi selbst.
+- `media` und `display` fängt das Gateway ab (gehen nicht ans Board). Das hello bekommt `screen: true`, daran erkennt der Server die Station.
+  Geht nur, solange der Ton über den Pi läuft.
+- Touch: evdev direkt (`pi/src/touch.rs`, ft5x06 am offiziellen 7"-Display), Schrift für Titel `GoogleSansFlex-media.ttf`
+  (Latin-1 + Latin Extended-A, wght 560, ROND 100).
+- **Cloudflare-Netz:** Ist der Pi im WARP-Netz (Schnittstelle `CloudflareWARP`), verbindet das Gateway zuerst `mesh_server`
+  (Standard `ws://10.7.0.1:8460/board`, direkt der Speaker-Server), nach 3 Fehlversuchen einmal die öffentliche Adresse.
+  Offen: Stella-01 hat noch kein WARP, und das Geräteprofil schließt `10.7.0.0/24` aus.
+
 ## Stand pi-station 0.4 / Firmware 0.6 (2026-12-06)
 
 - **Ton über den Pi** (Phase 1 und 2, als Laufzeit-Schalter statt zweiter Firmware): Einstellung `via_pi` auf dem
@@ -155,7 +173,7 @@ Ziel: schwarzes Vollbild, 800×480, 60 fps.
 
   Die genauen Farbwerte und Takte werden **aus `board.c` übernommen** (Tabelle wird in dieser Phase ausgefüllt), damit Ring und Display nie auseinanderlaufen.
 - **Helligkeit:** folgt `led` (Nachtmodus 22–7 Uhr, 10 %). Zusätzlich dimmt die Display-Hintergrundbeleuchtung (`/sys/class/backlight/…`) in der Nacht.
-- **Touch (später nutzbar):** Antippen soll in Version 1 nichts tun, außer den Bildschirm aus dem Nachtmodus zu wecken.
+- **Touch:** weckt nachts das Display (5 Minuten) und bedient den Spotify-Screen (siehe Stand 0.5).
 - **Einrichtungsmodus:** Ohne WLAN zeigt das Display Hotspot-Name und QR-Code der Verwaltungsseite.
 - **Lasttest:** 30 Minuten Dauerbetrieb, CPU unter 60 %, kein Speicherwachstum, Temperatur unter 70 °C.
 

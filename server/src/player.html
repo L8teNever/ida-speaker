@@ -4,7 +4,7 @@
 <script>
 // Läuft unsichtbar in Chrome (Container spotify): ein Spotify-Gerät für einen Raum. Siehe server/src/spotify.rs
 const base = location.pathname.replace(/\/$/, "");
-const st = { running: false, playing: false, track: "", artist: "", volume: 70, error: "" };
+const st = { running: false, playing: false, track: "", artist: "", volume: 70, error: "", cover: "", duration_ms: 0, position_ms: 0 };
 let player, device, ws;
 const sdkReady = new Promise((ok) => { window.onSpotifyWebPlaybackSDKReady = ok; });
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -57,7 +57,11 @@ async function start(name) {
   player.addListener("not_ready", () => { send({ running: false, playing: false }); restart(20000); });
   player.addListener("player_state_changed", (s) => {
     const t = s?.track_window?.current_track;
-    send({ playing: !!s && !s.paused, track: t?.name || "", artist: (t?.artists || []).map((a) => a.name).join(", "), ...(s && !s.paused ? { error: "" } : {}) });
+    // größtes Cover (fürs Display der Station), Länge und Stelle im Lied
+    const cover = [...(t?.album?.images || [])].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url || "";
+    send({ playing: !!s && !s.paused, track: t?.name || "", artist: (t?.artists || []).map((a) => a.name).join(", "), cover,
+           duration_ms: Math.max(0, Math.round(s?.duration || 0)), position_ms: Math.max(0, Math.round(s?.position || 0)),
+           ...(s && !s.paused ? { error: "" } : {}) });
   });
   const fail = (text, again) => ({ message }) => { send({ error: `${text}: ${message}`, ...(again ? { running: false } : {}) }); if (again) restart(60000); };
   player.addListener("initialization_error", fail("Player startet nicht", true));

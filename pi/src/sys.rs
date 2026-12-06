@@ -104,6 +104,11 @@ pub async fn wifi_connect(ssid: &str, pass: &str) -> Result<String, String> {
     r
 }
 
+/// Ist der Pi im Cloudflare-Netz (WARP/Mesh über ida-connect)? Dann gibt es die Schnittstelle CloudflareWARP.
+pub fn mesh_up() -> bool {
+    std::path::Path::new("/sys/class/net/CloudflareWARP").exists()
+}
+
 /// Datei nur für root lesbar schreiben (Passwörter, Schlüssel), danach sync.
 pub fn write_secret(path: &str, content: &str) -> Result<(), String> {
     use std::io::Write;

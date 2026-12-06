@@ -7,6 +7,8 @@ use std::f32::consts::PI;
 
 const FONT_CLOCK: &[u8] = include_bytes!("../assets/GoogleSansFlex-clock.ttf");
 const FONT_TEXT: &[u8] = include_bytes!("../assets/GoogleSansFlex-text.ttf");
+/// Für Titel und Künstler: ganze europäische Zeichen (Latin-1 und Latin Extended-A), gerundet, halbfett
+const FONT_MEDIA: &[u8] = include_bytes!("../assets/GoogleSansFlex-media.ttf");
 
 /// Glanz-Breite des Rand-Leuchtens in Pixeln (von außen nach innen)
 const GLOW: f32 = 64.0;
@@ -42,6 +44,120 @@ impl Mode {
     }
 }
 
+/// Cover eines Lieds, schon dekodiert (0x00RRGGBB)
+pub struct Cover {
+    pub url: String,
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u32>,
+}
+
+/// Was der Spotify-Screen zeigt
+pub struct MediaView<'a> {
+    pub track: &'a str,
+    pub artist: &'a str,
+    pub playing: bool,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub cover: Option<&'a Cover>,
+    /// kleine Uhr über dem Titel
+    pub clock: &'a str,
+}
+
+/// Knöpfe auf dem Spotify-Screen
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Button {
+    Prev,
+    Toggle,
+    Next,
+}
+
+/// Aufteilung des Spotify-Screens (innerhalb des Leuchtbands)
+pub struct Layout {
+    pub cover_x: f32,
+    pub cover_y: f32,
+    pub cover: f32,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub bar_y: f32,
+    pub btn_y: f32,
+    pub btn_x: [f32; 3],
+    pub play_r: f32,
+}
+
+pub fn layout(w: usize, h: usize) -> Layout {
+    let (w, h) = (w as f32, h as f32);
+    let m = GLOW + 8.0;
+    let cover = (h - 2.0 * m).min((w - 2.0 * m) * 0.48).max(40.0);
+    let (cover_x, cover_y) = (m, (h - cover) / 2.0);
+    let text_x = cover_x + cover + 40.0;
+    let text_w = (w - m - text_x).max(40.0);
+    let mid = text_x + text_w / 2.0;
+    let gap = (text_w / 3.0).min(100.0);
+    Layout {
+        cover_x,
+        cover_y,
+        cover,
+        text_x,
+        text_w,
+        bar_y: cover_y + cover * 0.58,
+        btn_y: cover_y + cover - 40.0,
+        btn_x: [mid - gap, mid, mid + gap],
+        play_r: 38.0,
+    }
+}
+
+/// Welcher Knopf liegt an dieser Stelle? (großzügig, Finger sind ungenau)
+pub fn hit(w: usize, h: usize, x: f32, y: f32) -> Option<Button> {
+    let l = layout(w, h);
+    if (y - l.btn_y).abs() > 55.0 {
+        return None;
+    }
+    let half = (l.btn_x[1] - l.btn_x[0]) / 2.0;
+    [Button::Prev, Button::Toggle, Button::Next].into_iter().zip(l.btn_x).find(|(_, bx)| (x - bx).abs() <= half.max(45.0)).map(|(b, _)| b)
+}
+
+/// Cover aus JPEG (so liefert Spotify sie): dekodieren und auf höchstens `max` Pixel Kantenlänge verkleinern
+pub fn decode_cover(url: &str, jpeg: &[u8], max: usize) -> Result<Cover, String> {
+    let mut d = jpeg_decoder::Decoder::new(jpeg);
+    let data = d.decode().map_err(|e| e.to_string())?;
+    let info = d.info().ok_or("kein Bild")?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let rgb: Box<dyn Fn(usize) -> u32> = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => Box::new(|i| (data[i * 3] as u32) << 16 | (data[i * 3 + 1] as u32) << 8 | data[i * 3 + 2] as u32),
+        jpeg_decoder::PixelFormat::L8 => Box::new(|i| (data[i] as u32) * 0x010101),
+        f => return Err(format!("Bildformat {f:?} nicht unterstützt")),
+    };
+    if w == 0 || h == 0 || data.len() < w * h {
+        return Err("leeres Bild".into());
+    }
+    // Verkleinern mit Mittelwert über die Quellpixel (sieht weicher aus als einfaches Weglassen)
+    let k = w.max(h).div_ceil(max).max(1);
+    let (ow, oh) = (w / k, h / k);
+    let mut px = Vec::with_capacity(ow * oh);
+    for oy in 0..oh {
+        for ox in 0..ow {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for y in oy * k..oy * k + k {
+                for x in ox * k..ox * k + k {
+                    let p = rgb(y * w + x);
+                    r += p >> 16 & 0xff;
+                    g += p >> 8 & 0xff;
+                    b += p & 0xff;
+                }
+            }
+            let n = (k * k) as u32;
+            px.push((r / n) << 16 | (g / n) << 8 | (b / n));
+        }
+    }
+    Ok(Cover { url: url.to_string(), w: ow, h: oh, px })
+}
+
+fn mmss(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
 pub struct Renderer {
     pub w: usize,
     pub h: usize,
@@ -51,9 +167,9 @@ pub struct Renderer {
     band: Vec<(u32, u8, u16)>,
     font: fontdue::Font,
     text_font: fontdue::Font,
-    clock_text: String,
-    hint_text: String,
-    clock_gray: u8,
+    media_font: fontdue::Font,
+    /// Was die Mitte gerade zeigt (nur bei Änderung neu zeichnen)
+    key: String,
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -87,6 +203,7 @@ impl Renderer {
     pub fn new(w: usize, h: usize) -> Renderer {
         let font = fontdue::Font::from_bytes(FONT_CLOCK, fontdue::FontSettings::default()).expect("Schrift");
         let text_font = fontdue::Font::from_bytes(FONT_TEXT, fontdue::FontSettings::default()).expect("Schrift");
+        let media_font = fontdue::Font::from_bytes(FONT_MEDIA, fontdue::FontSettings::default()).expect("Schrift");
         let mut band = Vec::new();
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
         let radius = 46.0; // Ecken des Displays runden das Leuchten
@@ -106,7 +223,7 @@ impl Renderer {
                 }
             }
         }
-        Renderer { w, h, buf: vec![0; w * h], band, font, text_font, clock_text: String::new(), hint_text: String::new(), clock_gray: 0 }
+        Renderer { w, h, buf: vec![0; w * h], band, font, text_font, media_font, key: String::new() }
     }
 
     fn text_width(font: &fontdue::Font, s: &str, px: f32, mono: bool) -> f32 {
@@ -144,19 +261,12 @@ impl Renderer {
     /// Uhr (und kleine Hinweiszeile) neu in die Mitte zeichnen. `gray` = Helligkeit der Ziffern (nachts dunkler).
     /// Liefert true, wenn sich etwas geändert hat.
     pub fn set_clock(&mut self, hhmm: &str, hint: &str, gray: u8) -> bool {
-        if self.clock_text == hhmm && self.hint_text == hint && self.clock_gray == gray {
+        let key = format!("clock|{hhmm}|{hint}|{gray}");
+        if self.key == key {
             return false;
         }
-        self.clock_text = hhmm.to_string();
-        self.hint_text = hint.to_string();
-        self.clock_gray = gray;
-        // Mittelfläche löschen (das Leuchtband bleibt unberührt)
-        let m = GLOW as usize + 6;
-        for y in m..self.h - m {
-            for x in m..self.w - m {
-                self.buf[y * self.w + x] = 0;
-            }
-        }
+        self.key = key;
+        self.clear_middle();
         // Große, kräftige, gerundete Ziffern; Breite passt immer in die Fläche innerhalb des Leuchtens
         let w = self.w as f32;
         let avail = w - 2.0 * (GLOW + 24.0);
@@ -171,6 +281,206 @@ impl Renderer {
         self.draw_text(hhmm, px, w / 2.0, base, gray, true, true);
         if !hint.is_empty() {
             self.draw_text(hint, 24.0, w / 2.0, self.h as f32 - GLOW - 8.0, 130, false, false);
+        }
+        true
+    }
+
+    /// Mittelfläche löschen (das Leuchtband bleibt unberührt)
+    fn clear_middle(&mut self) {
+        let m = GLOW as usize + 6;
+        for y in m..self.h - m {
+            for x in m..self.w - m {
+                self.buf[y * self.w + x] = 0;
+            }
+        }
+    }
+
+    /// Display aus: alles schwarz. Liefert true, wenn es vorher etwas zeigte.
+    pub fn blank(&mut self) -> bool {
+        if self.key == "off" {
+            return false;
+        }
+        self.key = "off".into();
+        self.buf.fill(0);
+        true
+    }
+
+    /// Farbe mit Deckkraft `a` (0..1) über das Bild legen
+    fn blend(&mut self, x: i32, y: i32, color: u32, a: f32) {
+        if a <= 0.0 || x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
+            return;
+        }
+        let a = a.min(1.0);
+        let p = &mut self.buf[y as usize * self.w + x as usize];
+        let mix = |sh: u32| -> u32 {
+            let (o, n) = ((*p >> sh) & 0xff, (color >> sh) & 0xff);
+            ((o as f32 * (1.0 - a) + n as f32 * a).round() as u32).min(255) << sh
+        };
+        *p = mix(16) | mix(8) | mix(0);
+    }
+
+    /// Abgerundetes Rechteck mit weicher Kante
+    fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let r = r.min(hw).min(hh);
+        for py in y.floor() as i32..(y + h).ceil() as i32 {
+            for px in x.floor() as i32..(x + w).ceil() as i32 {
+                let (qx, qy) = ((px as f32 + 0.5 - cx).abs() - (hw - r), (py as f32 + 0.5 - cy).abs() - (hh - r));
+                let sdf = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                self.blend(px, py, color, (0.5 - sdf).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
+        self.fill_rrect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, color);
+    }
+
+    /// Gefülltes Dreieck, Kanten geglättet (4×4 Abtastpunkte pro Pixel)
+    fn fill_tri(&mut self, p: [(f32, f32); 3], color: u32) {
+        let edge = |a: (f32, f32), b: (f32, f32), x: f32, y: f32| (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
+        let area = edge(p[0], p[1], p[2].0, p[2].1);
+        if area.abs() < 0.01 {
+            return;
+        }
+        let (x0, x1) = (p.iter().map(|q| q.0).fold(f32::MAX, f32::min), p.iter().map(|q| q.0).fold(f32::MIN, f32::max));
+        let (y0, y1) = (p.iter().map(|q| q.1).fold(f32::MAX, f32::min), p.iter().map(|q| q.1).fold(f32::MIN, f32::max));
+        for py in y0.floor() as i32..y1.ceil() as i32 {
+            for px in x0.floor() as i32..x1.ceil() as i32 {
+                let mut hit = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let (x, y) = (px as f32 + (sx as f32 + 0.5) / 4.0, py as f32 + (sy as f32 + 0.5) / 4.0);
+                        let (a, b, c) = (edge(p[0], p[1], x, y), edge(p[1], p[2], x, y), edge(p[2], p[0], x, y));
+                        if (a >= 0.0 && b >= 0.0 && c >= 0.0) || (a <= 0.0 && b <= 0.0 && c <= 0.0) {
+                            hit += 1;
+                        }
+                    }
+                }
+                self.blend(px, py, color, hit as f32 / 16.0);
+            }
+        }
+    }
+
+    /// Text in Farbe, links (align 0), mittig (1) oder rechts (2) an `x`; zu lang wird mit „…“ gekürzt
+    fn text(&mut self, s: &str, px: f32, x: f32, baseline: f32, color: u32, align: u8, max_w: f32) {
+        let font = &self.media_font;
+        let width = |t: &str| -> f32 { t.chars().map(|c| font.metrics(c, px).advance_width).sum() };
+        let mut t = s.to_string();
+        if width(&t) > max_w {
+            let mut chars: Vec<char> = s.chars().collect();
+            while !chars.is_empty() && width(&format!("{}…", chars.iter().collect::<String>().trim_end())) > max_w {
+                chars.pop();
+            }
+            t = format!("{}…", chars.iter().collect::<String>().trim_end());
+        }
+        let tw = width(&t);
+        let mut cx = match align {
+            1 => x - tw / 2.0,
+            2 => x - tw,
+            _ => x,
+        };
+        let glyphs: Vec<_> = t.chars().map(|c| self.media_font.rasterize(c, px)).collect();
+        for (m, bmp) in glyphs {
+            let gx = (cx + m.xmin as f32).round() as i32;
+            let gy = (baseline - m.height as f32 - m.ymin as f32).round() as i32;
+            for row in 0..m.height {
+                for col in 0..m.width {
+                    let a = bmp[row * m.width + col] as f32 / 255.0;
+                    self.blend(gx + col as i32, gy + row as i32, color, a);
+                }
+            }
+            cx += m.advance_width;
+        }
+    }
+
+    /// Cover (beliebige Größe) weich skaliert und mit runden Ecken an (x, y) in der Größe `size` zeichnen
+    fn draw_cover(&mut self, c: &Cover, x: f32, y: f32, size: f32, r: f32) {
+        let s = size.round() as i32;
+        for py in 0..s {
+            for px in 0..s {
+                // Ecke abrunden
+                let (qx, qy) = ((px as f32 + 0.5 - size / 2.0).abs() - (size / 2.0 - r), (py as f32 + 0.5 - size / 2.0).abs() - (size / 2.0 - r));
+                let sdf = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let a = (0.5 - sdf).clamp(0.0, 1.0);
+                if a <= 0.0 {
+                    continue;
+                }
+                // bilinear aus dem Cover
+                let fx = ((px as f32 + 0.5) / size * c.w as f32 - 0.5).clamp(0.0, c.w as f32 - 1.0);
+                let fy = ((py as f32 + 0.5) / size * c.h as f32 - 0.5).clamp(0.0, c.h as f32 - 1.0);
+                let (x0, y0) = (fx as usize, fy as usize);
+                let (x1, y1) = ((x0 + 1).min(c.w - 1), (y0 + 1).min(c.h - 1));
+                let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                let at = |xx: usize, yy: usize| c.px[yy * c.w + xx];
+                let ch = |sh: u32| -> u32 {
+                    let g = |p: u32| ((p >> sh) & 0xff) as f32;
+                    let top = g(at(x0, y0)) * (1.0 - tx) + g(at(x1, y0)) * tx;
+                    let bot = g(at(x0, y1)) * (1.0 - tx) + g(at(x1, y1)) * tx;
+                    ((top * (1.0 - ty) + bot * ty).round() as u32).min(255) << sh
+                };
+                let color = ch(16) | ch(8) | ch(0);
+                self.blend(x.round() as i32 + px, y.round() as i32 + py, color, a);
+            }
+        }
+    }
+
+    /// Spotify-Screen: Cover groß links, rechts Titel, Künstler, Fortschritt und Knöpfe. Liefert true bei Änderung.
+    pub fn set_media(&mut self, v: &MediaView) -> bool {
+        let pos_s = v.position_ms / 1000;
+        let key = format!(
+            "media|{}|{}|{}|{}|{}|{}|{}",
+            v.track,
+            v.artist,
+            v.playing,
+            pos_s,
+            v.duration_ms / 1000,
+            v.cover.map(|c| c.url.as_str()).unwrap_or(""),
+            v.clock
+        );
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let l = layout(self.w, self.h);
+        match v.cover {
+            Some(c) => self.draw_cover(c, l.cover_x, l.cover_y, l.cover, 20.0),
+            None => {
+                // Platzhalter: dunkle Fläche mit Note
+                self.fill_rrect(l.cover_x, l.cover_y, l.cover, l.cover, 20.0, 0x1c1c1c);
+                let (cx, cy, u) = (l.cover_x + l.cover / 2.0, l.cover_y + l.cover / 2.0, l.cover / 10.0);
+                self.fill_circle(cx - u * 0.6, cy + u * 1.4, u * 0.9, 0x5a5a5a);
+                self.fill_rrect(cx + u * 0.05, cy - u * 2.2, u * 0.4, u * 3.7, u * 0.2, 0x5a5a5a);
+            }
+        }
+        let (x, w) = (l.text_x, l.text_w);
+        self.text(v.clock, 22.0, x, l.cover_y + 22.0, 0x8a8a8a, 0, w);
+        let title = if v.track.is_empty() { "Spotify" } else { v.track };
+        self.text(title, 34.0, x, l.cover_y + 100.0, 0xffffff, 0, w);
+        self.text(v.artist, 24.0, x, l.cover_y + 138.0, 0xb3b3b3, 0, w);
+        // Fortschritt
+        let frac = if v.duration_ms > 0 { (v.position_ms as f32 / v.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+        self.fill_rrect(x, l.bar_y - 3.0, w, 6.0, 3.0, 0x3a3a3a);
+        if frac > 0.0 {
+            self.fill_rrect(x, l.bar_y - 3.0, (w * frac).max(6.0), 6.0, 3.0, 0xffffff);
+        }
+        self.text(&mmss(v.position_ms), 18.0, x, l.bar_y + 30.0, 0x8a8a8a, 0, w / 2.0);
+        self.text(&mmss(v.duration_ms), 18.0, x + w, l.bar_y + 30.0, 0x8a8a8a, 2, w / 2.0);
+        // Knöpfe: zurück, Play/Pause (weißer Kreis), vor
+        let (by, u) = (l.btn_y, 13.0);
+        let (px, nx) = (l.btn_x[0], l.btn_x[2]);
+        self.fill_tri([(px + u, by - u), (px + u, by + u), (px - u * 0.6, by)], 0xffffff);
+        self.fill_rrect(px - u * 1.05, by - u, 4.5, 2.0 * u, 2.0, 0xffffff);
+        self.fill_tri([(nx - u, by - u), (nx - u, by + u), (nx + u * 0.6, by)], 0xffffff);
+        self.fill_rrect(nx + u * 0.6, by - u, 4.5, 2.0 * u, 2.0, 0xffffff);
+        let cx = l.btn_x[1];
+        self.fill_circle(cx, by, l.play_r, 0xffffff);
+        if v.playing {
+            self.fill_rrect(cx - 11.0, by - 14.0, 8.0, 28.0, 2.5, 0x000000);
+            self.fill_rrect(cx + 3.0, by - 14.0, 8.0, 28.0, 2.5, 0x000000);
+        } else {
+            self.fill_tri([(cx - 9.0, by - 15.0), (cx - 9.0, by + 15.0), (cx + 15.0, by)], 0x000000);
         }
         true
     }
@@ -374,6 +684,16 @@ impl Backlight {
         Some(Backlight { path: dir.join("brightness"), max, last: None })
     }
 
+    /// Ganz aus (Nachtmodus)
+    pub fn off(&mut self) {
+        if self.last != Some(0) {
+            self.last = Some(0);
+            if let Err(e) = std::fs::write(&self.path, "0") {
+                tracing::debug!("Hintergrundbeleuchtung: {e}");
+            }
+        }
+    }
+
     /// Helligkeit in Prozent (nie ganz aus, die Uhr soll lesbar bleiben). Schreibt nur bei Änderung.
     pub fn set(&mut self, percent: u32) {
         let v = (self.max * percent.clamp(1, 100) / 100).max(1);
@@ -417,6 +737,62 @@ mod tests {
             dump(&r, &format!("{dir}/9-timer.ppm"));
         }
         assert!(r.buf.iter().any(|&p| p != 0));
+    }
+
+    /// Spotify-Screen mit Cover-Ersatz (Verlauf) und ohne Cover, Display aus
+    #[test]
+    fn render_media() {
+        let mut r = Renderer::new(800, 480);
+        let n = 64;
+        let px = (0..n * n).map(|i| (((i % n) * 4) as u32) << 16 | (((i / n) * 3) as u32) << 8 | 0x60).collect();
+        let cover = Cover { url: "x".into(), w: n, h: n, px };
+        let v = MediaView {
+            track: "Ein sehr langer Liedtitel, der nicht mehr in die Zeile passt",
+            artist: "Beyoncé, Sigur Rós, Mø",
+            playing: true,
+            position_ms: 83_000,
+            duration_ms: 215_000,
+            cover: Some(&cover),
+            clock: "23:41",
+        };
+        assert!(r.set_media(&v));
+        assert!(!r.set_media(&v), "gleiches Bild: nicht neu zeichnen");
+        r.glow(Mode::Talking, 500, 100, None);
+        if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+            dump(&r, &format!("{dir}/media-playing.ppm"));
+        }
+        assert!(r.set_media(&MediaView { playing: false, cover: None, track: "Kurz", ..v }));
+        r.glow(Mode::Idle, 0, 100, None);
+        if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+            dump(&r, &format!("{dir}/media-paused.ppm"));
+        }
+        assert!(r.blank());
+        assert!(r.buf.iter().all(|&p| p == 0));
+        assert!(!r.blank());
+        assert!(r.set_clock("07:00", "", 255), "nach dem Ausschalten zeichnet die Uhr wieder");
+    }
+
+    #[test]
+    fn knoepfe_treffen() {
+        let l = layout(800, 480);
+        assert_eq!(hit(800, 480, l.btn_x[1], l.btn_y), Some(Button::Toggle));
+        assert_eq!(hit(800, 480, l.btn_x[0] - 10.0, l.btn_y + 20.0), Some(Button::Prev));
+        assert_eq!(hit(800, 480, l.btn_x[2] + 10.0, l.btn_y - 20.0), Some(Button::Next));
+        assert_eq!(hit(800, 480, l.cover_x + 50.0, l.btn_y), None, "aufs Cover tippen ist kein Knopf");
+        assert_eq!(hit(800, 480, l.btn_x[1], l.cover_y), None);
+        assert!(l.cover >= 300.0, "Cover groß: {}", l.cover);
+        assert!(l.text_x + l.text_w <= 800.0 - GLOW, "Text bleibt innerhalb des Leuchtbands");
+    }
+
+    #[test]
+    fn cover_jpeg() {
+        assert!(decode_cover("x", b"kein jpeg", 320).is_err());
+        let c = decode_cover("x", include_bytes!("../tests-data/cover.jpg"), 320).unwrap();
+        assert_eq!((c.w, c.h), (320, 320), "640er Cover von Spotify → 320");
+        let p = c.px[160 * 320 + 160];
+        assert!(((p >> 16) as i32 - 200).abs() < 8 && ((p >> 8 & 0xff) as i32 - 40).abs() < 8, "Farbe stimmt: {p:06x}");
+        let g = decode_cover("x", include_bytes!("../tests-data/gray.jpg"), 320).unwrap();
+        assert_eq!(g.w, 300);
     }
 
     fn dump(r: &Renderer, path: &str) {

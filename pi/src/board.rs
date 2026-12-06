@@ -9,6 +9,8 @@ use std::time::Duration;
 const REPO: &str = "L8teNever/ida-speaker";
 const BOARD_JSON: &str = "/etc/ida/board.json";
 pub const DEFAULT_SERVER: &str = "wss://ida.kulbarts.com/api/v1/speaker/board";
+/// Voice-Server im Cloudflare-Netz (private Route 10.7.0.1 über den Tunnel L8teHost, erreichbar mit WARP/Mesh)
+pub const DEFAULT_MESH_SERVER: &str = "ws://10.7.0.1:8460/board";
 
 /// Steigt bei jeder Änderung, nach der ein Board neu eingerichtet werden muss (Raum, Server, Schlüssel, Flashen).
 static GEN: AtomicU64 = AtomicU64::new(1);
@@ -22,6 +24,8 @@ pub struct BoardConfig {
     pub token: String,
     /// Ton über den Pi (USB) statt über das WLAN des Boards; Standard an
     pub via_pi: bool,
+    /// Adresse im Cloudflare-Netz, die der Pi zuerst nimmt, wenn er im Mesh ist (leer = nie)
+    pub mesh_server: String,
 }
 
 pub fn config_full() -> BoardConfig {
@@ -30,17 +34,20 @@ pub fn config_full() -> BoardConfig {
         server: v["server"].as_str().filter(|s| !s.is_empty()).unwrap_or(DEFAULT_SERVER).to_string(),
         token: v["token"].as_str().unwrap_or("").to_string(),
         via_pi: v["via_pi"].as_bool().unwrap_or(true),
+        mesh_server: v["mesh_server"].as_str().unwrap_or(DEFAULT_MESH_SERVER).trim().to_string(),
     }
 }
 
-/// Leere Felder bleiben, wie sie sind; `via_pi` None = unverändert.
-pub fn save_config(server: &str, token: &str, via_pi: Option<bool>) -> Result<(), String> {
+/// Leere Felder bleiben, wie sie sind; `via_pi` und `mesh_server` None = unverändert (mesh_server "" = Mesh aus).
+pub fn save_config(server: &str, token: &str, via_pi: Option<bool>, mesh_server: Option<&str>) -> Result<(), String> {
     let old = config_full();
     let server = if server.trim().is_empty() { old.server } else { server.trim().to_string() };
     let token = if token.trim().is_empty() { old.token } else { token.trim().to_string() };
     let via_pi = via_pi.unwrap_or(old.via_pi);
+    let mesh_server = mesh_server.map(|m| m.trim().to_string()).unwrap_or(old.mesh_server);
     std::fs::create_dir_all("/etc/ida").map_err(|e| e.to_string())?;
-    crate::sys::write_secret(BOARD_JSON, &json!({"server": server, "token": token, "via_pi": via_pi}).to_string())?;
+    let v = json!({"server": server, "token": token, "via_pi": via_pi, "mesh_server": mesh_server});
+    crate::sys::write_secret(BOARD_JSON, &v.to_string())?;
     reprovision();
     Ok(())
 }

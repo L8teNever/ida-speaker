@@ -47,9 +47,10 @@ es aus, antwortet kurz und legt auf. Für die nächste Frage braucht es wieder d
 ### Protokoll `/board`
 
 Vom Board (Text/JSON):
-- `hello` { id, name?, version?, wake?, token? }: immer die erste Nachricht. `id` ist die MAC o. Ä.; `name` wird zum Raumnamen, wenn der Raum neu ist; `wake` ist das Wake-Word des Boards (nur zur Info); `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft.
+- `hello` { id, name?, version?, wake?, token?, screen? }: immer die erste Nachricht. `screen` setzt die IDA Station (Pi mit Display), wenn der Ton über sie läuft. `id` ist die MAC o. Ä.; `name` wird zum Raumnamen, wenn der Raum neu ist; `wake` ist das Wake-Word des Boards (nur zur Info); `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft.
 - `wake`: Wake-Word erkannt.
 - `button` { action }: `mute`, `unmute`, `stop`, `stopword` („Stella stopp“ erkannt: wie `stop`, hält zusätzlich Spotify an), `volume_up`, `volume_down`.
+- `media` { action }: nur von der Station (Spotify-Screen): `toggle`, `play`, `pause`, `next`, `prev`.
 - `stats` { format, rms[], peak[], out_rms, wakes, streaming, rssi, uptime_s, reset }: alle 5 s die Pegel der Mikrofon-Kanäle (roh und gefiltert), WLAN-Stärke, Laufzeit und Reset-Grund (`esp_reset_reason`), nur zur Fehlersuche. Der Server zeigt die letzte Meldung in `/api/state` unter `stats`.
 
 Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, 20-ms-Blöcke.
@@ -67,6 +68,10 @@ Zum Board (Text/JSON):
 - `stop`: Wiedergabepuffer sofort leeren.
 - `volume` { value }: 0–100.
 - `wake` { level }: Empfindlichkeit des Wake-Words, 0 = Standard des Modells, 1–10 = empfindlicher (WakeNet-Schwelle 0,81 … 0,45). Wirkt sofort.
+
+Nur zur Station (mit `screen` im hello; die Station gibt sie nicht ans Board weiter):
+- `media` { running, playing, track, artist, cover, duration_ms, position_ms }: was Spotify im Raum spielt, nach `welcome` und bei jeder Änderung.
+- `display` { until }: Display bis dahin anlassen (Unix-Sekunden, auch nachts), 0 = wieder normal. Kommt von IDA (`bildschirm_anzeigen`).
 
 Zum Board (Binär): Wiedergabe-PCM (Stimme, Signaltöne, Klingeln), 16 kHz, mono, 16 Bit, little endian,
 im Echtzeit-Takt in 20-ms-Blöcken (640 Bytes). Das Board spielt mit etwa 150–250 ms Puffer.

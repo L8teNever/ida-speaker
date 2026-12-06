@@ -1,6 +1,6 @@
 [package]
 name = "pi-station"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Raum-Station für den Raspberry Pi: Display, Verwaltungsseite, Board flashen, ida-connect koppeln"
 license = "MIT"
@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 axum = "0.8"
 fontdue = "0.9"
+jpeg-decoder = { version = "0.3", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 libc = "0.2"
 memmap2 = "0.9"

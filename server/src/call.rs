@@ -10,6 +10,7 @@ use crate::tones::{self, Beep};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -73,6 +74,8 @@ pub fn ticket_body(s: &Settings, room: &Room, announce: Option<&str>) -> serde_j
         "timers": timers,
         "volume": room.cfg().volume,
         "music_playing": music_playing,
+        // Station mit Display: IDA bietet dann das Werkzeug „Bildschirm anzeigen“ an
+        "display": room.has_screen.load(Ordering::Relaxed),
     })
 }
 
@@ -208,6 +211,9 @@ struct ServerMsg {
     value: Option<i64>,
     #[serde(default)]
     uri: String,
+    // "display": Display der Station an bis `until` (Unix-Zeit, Sekunden; 0 = wieder normal)
+    #[serde(default)]
+    until: u64,
 }
 
 /// So lange darf IDA still an einem Auftrag arbeiten, bevor die Stille-Regel wieder gilt.
@@ -425,6 +431,14 @@ async fn talk(
                                     None => format!("Musik: unbekannter Befehl {}", m.action),
                                 };
                                 room.log(msg);
+                            }
+                            "display" => {
+                                if room.has_screen.load(Ordering::Relaxed) {
+                                    room.send_json(serde_json::json!({ "type": "display", "until": m.until }));
+                                    room.log(if m.until > 0 { "Display: an (von IDA)".to_string() } else { "Display: wieder normal".to_string() });
+                                } else {
+                                    room.log("Display: an diesem Lautsprecher gibt es keins");
+                                }
                             }
                             "end" => {
                                 outcome = if m.reason.is_empty() { "aufgelegt".into() } else { m.reason };

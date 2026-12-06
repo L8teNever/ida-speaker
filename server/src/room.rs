@@ -134,6 +134,8 @@ pub struct Room {
     pub spotify: Mutex<crate::spotify::Status>,
     /// Befehle an das Spotify-Gerät, solange es verbunden ist.
     pub spotify_tx: Mutex<Option<mpsc::UnboundedSender<crate::spotify::Ctrl>>>,
+    /// Am Board hängt eine IDA Station mit Display (aus dem hello): bekommt `media` und `display`.
+    pub has_screen: AtomicBool,
 }
 
 pub struct Hub {
@@ -227,6 +229,7 @@ impl Hub {
             }),
             spotify: Mutex::new(Default::default()),
             spotify_tx: Mutex::new(None),
+            has_screen: AtomicBool::new(false),
         });
         self.rooms.lock().unwrap().insert(cfg.id, room.clone());
         tokio::spawn(crate::call::run(self.clone(), room.clone(), cmd_rx));
@@ -587,6 +590,24 @@ impl Room {
             .unwrap()
             .as_ref()
             .is_some_and(|tx| tx.send(c).is_ok())
+    }
+
+    /// Was Spotify hier gerade spielt, fürs Display der Station (nur mit Display).
+    pub fn send_media(&self) {
+        if !self.has_screen.load(Ordering::Relaxed) {
+            return;
+        }
+        let s = self.spotify.lock().unwrap().clone();
+        self.send_json(serde_json::json!({
+            "type": "media",
+            "running": s.running,
+            "playing": s.playing,
+            "track": s.track,
+            "artist": s.artist,
+            "cover": s.cover,
+            "duration_ms": s.duration_ms,
+            "position_ms": s.position_ms,
+        }));
     }
 
     /// Name in der Spotify-App, wenn das Gerät verbunden ist (geht mit dem Ticket an IDA).

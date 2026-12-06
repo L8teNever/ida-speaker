@@ -52,6 +52,9 @@ struct Hello {
     version: String,
     #[serde(default)]
     token: String,
+    /// Kommt von der IDA Station (Pi), wenn sie ein Display hat.
+    #[serde(default)]
+    screen: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,12 +66,13 @@ struct FromBoard {
 }
 
 async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
-    let Some((room, version)) = hello(&hub, &mut socket).await else {
+    let Some((room, version, screen)) = hello(&hub, &mut socket).await else {
         let _ = socket.send(Message::Close(None)).await;
         return;
     };
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
     let serial = room.attach(tx);
+    room.has_screen.store(screen, Ordering::Relaxed);
     room.log(format!("Board verbunden{}", version_note(&version)));
     room.info.lock().unwrap().firmware = version;
     let cfg = hub.settings(); // eine Kopie: das Schloss nicht mehrfach in einem Ausdruck nehmen
@@ -86,6 +90,7 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
         .is_ok()
     {
         room.send_timer(); // über die Warteschlange, also nach `welcome`
+        room.send_media();
         loop {
             tokio::select! {
                 msg = socket.recv() => {
@@ -125,7 +130,7 @@ fn version_note(v: &str) -> String {
 }
 
 /// Erste Nachricht lesen: `hello` mit Kennung. Gibt Raum und Firmware-Version zurück.
-async fn hello(hub: &Arc<Hub>, socket: &mut WebSocket) -> Option<(Arc<Room>, String)> {
+async fn hello(hub: &Arc<Hub>, socket: &mut WebSocket) -> Option<(Arc<Room>, String, bool)> {
     let first = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match socket.recv().await? {
@@ -148,7 +153,7 @@ async fn hello(hub: &Arc<Hub>, socket: &mut WebSocket) -> Option<(Arc<Room>, Str
         );
         return None;
     }
-    Some((hub.room_for(&h.id, &h.name)?, h.version))
+    Some((hub.room_for(&h.id, &h.name)?, h.version, h.screen))
 }
 
 /// Schlüssel prüfen (Vergleich ohne frühen Abbruch). Ohne eingestellten Schlüssel ist alles erlaubt.
@@ -210,6 +215,21 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             "volume_up" => change_volume(hub, room, 10),
             "volume_down" => change_volume(hub, room, -10),
             _ => {}
+        },
+        // Tippen auf dem Spotify-Screen der Station: toggle, play, pause, next, prev
+        "media" => match crate::spotify::Ctrl::parse(&m.action, None, "") {
+            Some(
+                c @ (crate::spotify::Ctrl::Play
+                | crate::spotify::Ctrl::Pause
+                | crate::spotify::Ctrl::Toggle
+                | crate::spotify::Ctrl::Next
+                | crate::spotify::Ctrl::Prev),
+            ) => {
+                if !room.music(c) {
+                    room.log("Display: Spotify ist hier nicht verbunden");
+                }
+            }
+            _ => room.log(format!("Display: unbekannter Befehl {}", m.action)),
         },
         _ => {}
     }

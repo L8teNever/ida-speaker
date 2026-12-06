@@ -42,7 +42,7 @@
 
 <section><h2>Boards einrichten (automatisch)</h2>
   <p class="mut">Wird ein Board per USB angesteckt, gibt ihm der Pi von allein sein WLAN, diesen Server, den Raum und den Schlüssel.</p>
-  <input id="c_server" placeholder="Server"><input id="c_token" type="password" placeholder="Schlüssel (BOARD_TOKEN, leer = unverändert)">
+  <input id="c_server" placeholder="Server"><input id="c_mesh" placeholder="Adresse im Cloudflare-Netz (leer = nicht nutzen)"><span class="mut" id="c_meshst"></span><input id="c_token" type="password" placeholder="Schlüssel (BOARD_TOKEN, leer = unverändert)">
   <label class="mut"><input type="checkbox" id="c_via" style="width:auto" checked> Ton über den Pi (USB). Das Board braucht dann kein eigenes WLAN; ist der Pi weg, wechselt es nach einer Minute selbst ins WLAN.</label><br>
   <button onclick="cfgSet()">Speichern</button> <span id="cmsg" class="mut"></span>
 </section>
@@ -95,8 +95,8 @@ async function boardSet(){say('bmsg','speichere …');try{const r=await api('/ap
 async function fwList(){try{const l=await api('/api/firmware');$('fw').innerHTML=l.map(r=>`<option value="${r.tag}">${r.version} (${(r.date||'').slice(0,10)})</option>`).join('')||'<option value="">keine Version gefunden</option>'}catch(e){$('fw').innerHTML='<option value="">'+e.message+'</option>'}}
 async function flash(){const t=$('fw').value;if(!t||!confirm('Firmware '+t+' jetzt auf das Board flashen?'))return;try{await api('/api/firmware/flash','POST',{tag:t,erase:$('erase').checked});poll()}catch(e){alert(e.message)}}
 async function poll(){const j=await api('/api/job');$('job').hidden=!j.log.length;$('job').textContent=j.log.join('\n');if(j.running)setTimeout(poll,800)}
-async function cfgGet(){try{const c=await api('/api/board/config');$('c_server').value=c.server;$('c_via').checked=c.via_pi!==false;$('c_token').placeholder=c.has_token?'Schlüssel gesetzt (leer = unverändert)':'Schlüssel (BOARD_TOKEN)'}catch(e){}}
-async function cfgSet(){try{await api('/api/board/config','POST',{server:$('c_server').value,token:$('c_token').value,via_pi:$('c_via').checked});$('c_token').value='';say('cmsg','gespeichert');cfgGet()}catch(e){say('cmsg',e.message,1)}}
+async function cfgGet(){try{const c=await api('/api/board/config');$('c_server').value=c.server;$('c_mesh').value=c.mesh_server||'';$('c_meshst').textContent=c.mesh_up?'Pi ist im Cloudflare-Netz (WARP): diese Adresse zuerst.':'Pi ist nicht im Cloudflare-Netz: öffentliche Adresse.';$('c_via').checked=c.via_pi!==false;$('c_token').placeholder=c.has_token?'Schlüssel gesetzt (leer = unverändert)':'Schlüssel (BOARD_TOKEN)'}catch(e){}}
+async function cfgSet(){try{await api('/api/board/config','POST',{server:$('c_server').value,token:$('c_token').value,via_pi:$('c_via').checked,mesh_server:$('c_mesh').value});$('c_token').value='';say('cmsg','gespeichert');cfgGet()}catch(e){say('cmsg',e.message,1)}}
 async function upd(){if(!confirm('pi-station aus dem Release aktualisieren?'))return;say('umsg','lade …');try{const r=await api('/api/update','POST');say('umsg',r.msg);setTimeout(()=>location.reload(),6000)}catch(e){say('umsg',e.message,1)}}
 async function room(){await api('/api/room','POST',{room:$('room').value});status()}
 const states=['auto','idle','connecting','listening','speech','thinking','talking','ringing','muted','offline'];

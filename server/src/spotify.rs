@@ -47,6 +47,34 @@ pub struct Status {
     /// Spotify-Lautstärke in Prozent.
     pub volume: Option<u32>,
     pub error: String,
+    /// Cover des Albums (URL bei Spotify), fürs Display.
+    pub cover: String,
+    pub duration_ms: u64,
+    /// Stelle im Lied, als der Zustand gemeldet wurde.
+    pub position_ms: u64,
+}
+
+impl Status {
+    /// Hat sich etwas geändert, das das Display zeigt?
+    fn media_differs(&self, o: &Status) -> bool {
+        (
+            self.running,
+            self.playing,
+            &self.track,
+            &self.artist,
+            &self.cover,
+            self.duration_ms,
+            self.position_ms,
+        ) != (
+            o.running,
+            o.playing,
+            &o.track,
+            &o.artist,
+            &o.cover,
+            o.duration_ms,
+            o.position_ms,
+        )
+    }
 }
 
 /// Befehle an das Spotify-Gerät eines Raums (von IDA).
@@ -218,8 +246,12 @@ async fn player(room: Arc<Room>, mut ws: WebSocket) {
                     if !st.error.is_empty() && st.error != last.error {
                         room.log(format!("Spotify: {}", st.error));
                     }
+                    let media = st.media_differs(&last);
                     last = st.clone();
                     *room.spotify.lock().unwrap() = st;
+                    if media {
+                        room.send_media();
+                    }
                 }
                 Some(Ok(Message::Close(_)) | Err(_)) | None => open = false,
                 Some(Ok(_)) => {}
@@ -244,6 +276,8 @@ async fn player(room: Arc<Room>, mut ws: WebSocket) {
         let mut s = room.spotify.lock().unwrap();
         s.running = false;
         s.playing = false;
+        drop(s);
+        room.send_media();
     }
 }
 

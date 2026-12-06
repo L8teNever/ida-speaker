@@ -49,6 +49,11 @@ pub enum Event {
 pub fn set_sink(tx: tokio::sync::mpsc::UnboundedSender<Event>) {
     *SINK.lock().unwrap() = Some(tx);
 }
+/// Nachricht der Station selbst an den Server (z. B. Tippen auf dem Spotify-Screen), als käme sie vom Board.
+/// Geht nur, solange der Ton über den Pi läuft.
+pub fn send_up(json: &Value) {
+    emit(Event::Frame(frame::JSON_UP, json.to_string().into_bytes()));
+}
 fn emit(e: Event) {
     if let Some(tx) = SINK.lock().unwrap().as_ref() {
         let _ = tx.send(e);

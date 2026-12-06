@@ -6,6 +6,7 @@ mod board;
 mod gateway;
 mod screen;
 mod sys;
+mod touch;
 mod usb;
 
 use axum::{
@@ -48,6 +49,161 @@ struct Inner {
     hint: String,
     /// Meldung des automatischen Einrichtens (Verwaltungsseite)
     board_msg: String,
+    /// Was Spotify im Raum spielt (vom Server, Nachricht `media`)
+    media: Option<Media>,
+    /// Cover zum aktuellen Lied (wird nachgeladen)
+    cover: Option<Arc<screen::Cover>>,
+    /// Nachts: Display an bis (nach Antippen)
+    touch_until: Option<Instant>,
+    /// Display an bis (von IDA: „zeig das bis …“), Unix-Zeit in Sekunden
+    ai_until: Option<u64>,
+}
+
+/// Spotify im Raum, wie der Server es meldet
+#[derive(Clone, Debug)]
+struct Media {
+    running: bool,
+    playing: bool,
+    track: String,
+    artist: String,
+    cover: String,
+    duration_ms: u64,
+    position_ms: u64,
+    /// wann `position_ms` galt (danach läuft die Zeit weiter, solange es spielt)
+    at: Instant,
+    /// letzte Änderung (pausiert bleibt der Screen noch eine Weile)
+    changed: Instant,
+}
+
+impl Media {
+    fn position(&self, now: Instant) -> u64 {
+        let p = if self.playing { self.position_ms + now.saturating_duration_since(self.at).as_millis() as u64 } else { self.position_ms };
+        if self.duration_ms > 0 { p.min(self.duration_ms) } else { p }
+    }
+}
+
+/// Nachts (22–7 Uhr) ist das Display aus
+const NIGHT_FROM: u32 = 22;
+const NIGHT_TO: u32 = 7;
+/// So lange bleibt es nachts nach dem Antippen an
+const TOUCH_ON: Duration = Duration::from_secs(5 * 60);
+/// Pausiert bleibt der Spotify-Screen noch so lange stehen
+const MEDIA_PAUSED_KEEP: Duration = Duration::from_secs(10 * 60);
+
+fn is_night(hour: u32) -> bool {
+    hour >= NIGHT_FROM || hour < NIGHT_TO
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Soll das Display gerade leuchten? Tagsüber immer; nachts nur nach Antippen, auf Wunsch von IDA oder wenn es klingelt.
+fn screen_on(night: bool, ringing: bool, touch_until: Option<Instant>, ai_until: Option<u64>, now: Instant, unix: u64) -> bool {
+    !night || ringing || touch_until.is_some_and(|t| t > now) || ai_until.is_some_and(|t| t > unix)
+}
+
+/// Spotify-Screen zeigen? Solange es läuft, und pausiert noch ein paar Minuten.
+fn media_shown(m: &Media, now: Instant) -> bool {
+    m.running && !m.track.is_empty() && (m.playing || now.saturating_duration_since(m.changed) < MEDIA_PAUSED_KEEP)
+}
+
+/// Nachricht vom Server für die Station: `media` (Spotify) oder `display` (IDA: an bis …)
+fn on_station_msg(app: &App, v: &Value) {
+    let now = Instant::now();
+    match v["type"].as_str() {
+        Some("media") => {
+            let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            let m = Media {
+                running: v["running"].as_bool().unwrap_or(false),
+                playing: v["playing"].as_bool().unwrap_or(false),
+                track: s("track"),
+                artist: s("artist"),
+                cover: s("cover"),
+                duration_ms: v["duration_ms"].as_u64().unwrap_or(0),
+                position_ms: v["position_ms"].as_u64().unwrap_or(0),
+                at: now,
+                changed: now,
+            };
+            let mut a = app.lock().unwrap();
+            let new_cover = a.cover.as_ref().map(|c| c.url.as_str()) != Some(m.cover.as_str());
+            if new_cover {
+                a.cover = None;
+                if m.cover.starts_with("https://") {
+                    tokio::spawn(load_cover(app.clone(), m.cover.clone()));
+                }
+            }
+            a.media = Some(m);
+        }
+        Some("display") => {
+            let until = v["until"].as_u64().unwrap_or(0);
+            let mut a = app.lock().unwrap();
+            if until > unix_now() {
+                a.ai_until = Some(until);
+                tracing::info!("Display: an bis {until} (IDA)");
+            } else {
+                // wieder normal: nachts aus, Antippen gilt nicht mehr
+                a.ai_until = None;
+                a.touch_until = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Cover laden und dekodieren; kommt es zu spät (anderes Lied), wird es verworfen
+async fn load_cover(app: App, url: String) {
+    let got = async {
+        let r = reqwest::Client::new().get(&url).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
+        if !r.status().is_success() {
+            return Err(format!("HTTP {}", r.status()));
+        }
+        let b = r.bytes().await.map_err(|e| e.to_string())?;
+        if b.len() > 4 << 20 {
+            return Err("Cover zu groß".into());
+        }
+        let u = url.clone();
+        tokio::task::spawn_blocking(move || screen::decode_cover(&u, &b, 320)).await.map_err(|e| e.to_string())?
+    }
+    .await;
+    match got {
+        Ok(c) => {
+            let mut a = app.lock().unwrap();
+            if a.media.as_ref().is_some_and(|m| m.cover == url) {
+                a.cover = Some(Arc::new(c));
+            }
+        }
+        Err(e) => tracing::warn!("Cover {url}: {e}"),
+    }
+}
+
+/// Antippen: nachts weckt es das Display (5 Minuten); auf dem Spotify-Screen bedienen die Knöpfe Spotify.
+/// `was_on` = Display leuchtete schon (sonst weckt der Tipp nur und drückt keinen Knopf).
+fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: bool) {
+    let now = Instant::now();
+    let mut a = app.lock().unwrap();
+    if night {
+        a.touch_until = Some(now + TOUCH_ON);
+    }
+    if !was_on {
+        return;
+    }
+    let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else { return };
+    let Some(b) = screen::hit(w, h, tap.x, tap.y) else { return };
+    let action = match b {
+        screen::Button::Prev => "prev",
+        screen::Button::Next => "next",
+        screen::Button::Toggle => {
+            // sofort umschalten, die Bestätigung vom Server kommt gleich hinterher
+            m.position_ms = m.position(now);
+            m.at = now;
+            m.playing = !m.playing;
+            m.changed = now;
+            "toggle"
+        }
+    };
+    tracing::info!("Display: {action}");
+    usb::send_up(&json!({"type": "media", "action": action}));
 }
 type App = Arc<Mutex<Inner>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -100,6 +256,12 @@ async fn main() {
         tokio::spawn(gateway::run(gateway::UsbIo, rx));
         let a = app.clone();
         usb::spawn(board::find_port, move |v| on_ring(&a, v));
+        let a = app.clone();
+        let rt = tokio::runtime::Handle::current();
+        gateway::on_station(move |v| {
+            let _g = rt.enter(); // Cover-Laden braucht die Laufzeit
+            on_station_msg(&a, v)
+        });
     }
     spawn_display(app.clone());
     tokio::spawn(hint_loop(app.clone()));
@@ -128,7 +290,7 @@ fn shown(a: &Inner, now: Instant) -> Option<Shown> {
     a.manual.clone().filter(|m| m.until > now).or_else(|| a.ring.clone().filter(|r| r.until > now && usb::port().is_some()))
 }
 
-/// Display in eigenem Thread: Uhr, Rand-Leuchten. Läuft ohne Framebuffer (z. B. am PC) einfach nicht.
+/// Display in eigenem Thread: Uhr oder Spotify-Screen, Rand-Leuchten, Nachtmodus. Läuft ohne Framebuffer (z. B. am PC) einfach nicht.
 fn spawn_display(app: App) {
     std::thread::spawn(move || {
         let path = std::env::var("IDA_FB").unwrap_or_else(|_| "/dev/fb0".into());
@@ -144,29 +306,69 @@ fn spawn_display(app: App) {
         screen::Fb::graphics_mode();
         let mut r = screen::Renderer::new(fb.w, fb.h);
         let mut backlight = screen::Backlight::find();
+        let (fw, fh) = (fb.w, fb.h);
+        let (tap_tx, tap_rx) = std::sync::mpsc::channel();
+        touch::spawn(fw, fh, move |t| {
+            let _ = tap_tx.send(t);
+        });
         let start = Instant::now();
         let mut was_animating = true;
         let mut dirty = true;
+        let mut lit = true;
         loop {
             let now = Instant::now();
             let t = start.elapsed().as_millis() as u64;
-            let (cur, hint) = {
-                let a = app.lock().unwrap();
-                (shown(&a, now), a.hint.clone())
+            let (hhmm, hour) = screen::local_hhmm();
+            let night = is_night(hour);
+            // Antippen zuerst: es kann das Display wecken
+            while let Ok(tap) = tap_rx.try_recv() {
+                on_tap(&app, tap, fw, fh, lit, night);
+            }
+            let (cur, hint, media, cover, on) = {
+                let mut a = app.lock().unwrap();
+                if a.ai_until.is_some_and(|u| u <= unix_now()) {
+                    a.ai_until = None; // abgelaufen: wieder normal
+                }
+                let cur = shown(&a, now);
+                let ringing = cur.as_ref().is_some_and(|c| c.mode == "ringing");
+                let on = screen_on(night, ringing, a.touch_until, a.ai_until, now, unix_now());
+                (cur, a.hint.clone(), a.media.clone().filter(|m| media_shown(m, now)), a.cover.clone(), on)
             };
+            if !on {
+                if let Some(b) = backlight.as_mut() {
+                    b.off();
+                }
+                if r.blank() {
+                    fb.blit(&r.buf, r.w, r.h);
+                }
+                lit = false;
+                was_animating = true; // beim Aufwachen das Leuchtband neu zeichnen
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            lit = true;
             let mode = screen::Mode::parse(cur.as_ref().map(|c| c.mode.as_str()).unwrap_or("idle"));
             let timer = cur.as_ref().and_then(|c| c.timer).and_then(|(end, total)| {
                 let left = end.saturating_duration_since(now).as_secs_f32().ceil() as u32;
                 (left > 0).then_some((left, total.max(left)))
             });
-            let (hhmm, hour) = screen::local_hhmm();
-            let night = !(7..22).contains(&hour);
-            // Helligkeit: vom Server (über das Board), sonst Nachtmodus 22–7 Uhr mit 10 %
+            // Helligkeit: vom Server (über das Board), nachts gedimmt
             let level = cur.as_ref().and_then(|c| c.level).unwrap_or(if night { 10 } else { 100 });
             if let Some(b) = backlight.as_mut() {
-                b.set(if level <= 30 || night { 12 } else { 100 });
+                b.set(if level <= 30 || night { 20 } else { 100 });
             }
-            dirty |= r.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 });
+            dirty |= match &media {
+                Some(m) => r.set_media(&screen::MediaView {
+                    track: &m.track,
+                    artist: &m.artist,
+                    playing: m.playing,
+                    position_ms: m.position(now),
+                    duration_ms: m.duration_ms,
+                    cover: cover.as_deref().filter(|c| c.url == m.cover),
+                    clock: &hhmm,
+                }),
+                None => r.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 }),
+            };
             let animating = mode != screen::Mode::Idle || timer.is_some();
             if animating || was_animating {
                 r.glow(mode, t, level, timer);
@@ -177,7 +379,8 @@ fn spawn_display(app: App) {
                 fb.blit(&r.buf, r.w, r.h);
                 dirty = false;
             }
-            std::thread::sleep(Duration::from_millis(if animating { 33 } else { 400 }));
+            // schneller Takt bei Animation; sonst kurz genug, dass Antippen sofort wirkt
+            std::thread::sleep(Duration::from_millis(if animating { 33 } else { 100 }));
         }
     });
 }
@@ -207,7 +410,7 @@ async fn status(State(app): State<App>) -> Json<Value> {
 
 async fn board_cfg_get() -> Json<Value> {
     let c = board::config_full();
-    Json(json!({"server": c.server, "has_token": !c.token.is_empty(), "via_pi": c.via_pi}))
+    Json(json!({"server": c.server, "has_token": !c.token.is_empty(), "via_pi": c.via_pi, "mesh_server": c.mesh_server, "mesh_up": sys::mesh_up()}))
 }
 
 #[derive(Deserialize)]
@@ -217,9 +420,10 @@ struct BoardCfg {
     #[serde(default)]
     token: String,
     via_pi: Option<bool>,
+    mesh_server: Option<String>,
 }
 async fn board_cfg_set(Json(c): Json<BoardCfg>) -> Res {
-    board::save_config(&c.server, &c.token, c.via_pi).map_err(bad)?;
+    board::save_config(&c.server, &c.token, c.via_pi, c.mesh_server.as_deref()).map_err(bad)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -379,4 +583,59 @@ async fn room_set(State(app): State<App>, Json(r): Json<Room>) -> Res {
 
 async fn reboot() -> Res {
     sys::run("systemctl", &["reboot"]).await.map(|_| Json(json!({"ok": true}))).map_err(bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nachtmodus() {
+        assert!(is_night(22) && is_night(23) && is_night(0) && is_night(6));
+        assert!(!is_night(7) && !is_night(12) && !is_night(21));
+        let now = Instant::now();
+        let unix = 1_000_000;
+        assert!(screen_on(false, false, None, None, now, unix), "tagsüber an");
+        assert!(!screen_on(true, false, None, None, now, unix), "nachts aus");
+        assert!(screen_on(true, true, None, None, now, unix), "nachts an, wenn es klingelt");
+        assert!(screen_on(true, false, Some(now + TOUCH_ON), None, now, unix), "nach Antippen an");
+        assert!(!screen_on(true, false, Some(now), None, now + Duration::from_secs(1), unix), "5 Minuten vorbei");
+        assert!(screen_on(true, false, None, Some(unix + 60), now, unix), "IDA: an bis …");
+        assert!(!screen_on(true, false, None, Some(unix - 1), now, unix), "IDA-Zeit abgelaufen");
+    }
+
+    #[test]
+    fn spotify_screen_und_antippen() {
+        let app: App = Arc::new(Mutex::new(Inner::default()));
+        let m = json!({"type": "media", "running": true, "playing": true, "track": "Lied", "artist": "A",
+                       "cover": "", "duration_ms": 200_000, "position_ms": 10_000});
+        on_station_msg(&app, &m);
+        let now = Instant::now();
+        let got = app.lock().unwrap().media.clone().unwrap();
+        assert!(media_shown(&got, now));
+        assert!(got.position(now + Duration::from_secs(5)) >= 15_000, "Zeit läuft weiter, solange es spielt");
+        assert_eq!(got.position(now + Duration::from_secs(999)), 200_000, "nie über das Ende");
+        // nachts, Display aus: der erste Tipp weckt nur, drückt keinen Knopf
+        let l = screen::layout(800, 480);
+        let tap = touch::Tap { x: l.btn_x[1], y: l.btn_y };
+        on_tap(&app, tap, 800, 480, false, true);
+        {
+            let a = app.lock().unwrap();
+            assert!(a.touch_until.is_some());
+            assert!(a.media.as_ref().unwrap().playing, "Wecken pausiert nicht");
+        }
+        on_tap(&app, tap, 800, 480, true, true);
+        assert!(!app.lock().unwrap().media.as_ref().unwrap().playing, "zweiter Tipp: Pause");
+        // pausiert bleibt der Screen eine Weile, dann wieder die Uhr
+        let mut p = app.lock().unwrap().media.clone().unwrap();
+        assert!(media_shown(&p, now + Duration::from_secs(60)));
+        p.changed = now - MEDIA_PAUSED_KEEP - Duration::from_secs(1);
+        assert!(!media_shown(&p, now));
+        // IDA: an bis …, und wieder normal
+        on_station_msg(&app, &json!({"type": "display", "until": unix_now() + 600}));
+        assert!(app.lock().unwrap().ai_until.is_some());
+        on_station_msg(&app, &json!({"type": "display", "until": 0}));
+        let a = app.lock().unwrap();
+        assert!(a.ai_until.is_none() && a.touch_until.is_none());
+    }
 }
