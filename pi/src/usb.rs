@@ -341,7 +341,8 @@ fn writer(mut port: Box<dyn serialport::SerialPort>, stop: std::sync::Arc<Atomic
     let _ = port.set_timeout(Duration::from_secs(3));
     while !stop.load(Ordering::SeqCst) {
         let Some(data) = pop_out() else { continue };
-        if let Err(e) = port.write_all(&data).and_then(|_| port.flush()) {
+        // Kein flush(): das ist tcdrain und wartet ewig, wenn das Board nicht liest (Absturzschleife) – dann bliebe der Port fürs Flashen belegt
+        if let Err(e) = port.write_all(&data) {
             tracing::info!("Schreiben zum Board: {e}");
             failed.store(true, Ordering::SeqCst);
             return;
