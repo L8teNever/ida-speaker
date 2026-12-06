@@ -127,7 +127,7 @@ void net_pause(bool on)
 
 void net_kick(void)
 {
-    if (s_paused) {
+    if (s_paused || !s_wifi_started) {
         return;
     }
     ESP_LOGW(TAG, "WLAN hängt, neu anstoßen");
@@ -137,6 +137,10 @@ void net_kick(void)
 
 int net_rssi(void)
 {
+    // Im Pi-Betrieb ist das WLAN nie gestartet: esp_wifi_sta_get_rssi greift dann auf einen Null-Zeiger zu (Absturz)
+    if (!s_wifi_started) {
+        return 0;
+    }
     int rssi = 0;
     return esp_wifi_sta_get_rssi(&rssi) == ESP_OK ? rssi : 0;
 }
