@@ -4,7 +4,15 @@
 //! erledigt main.rs (`Action`).
 
 use crate::screen::Renderer;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+/// Helligkeit des Displays in Prozent (10..100), vom Nutzer im Menü gestellt (main.rs liest und speichert sie)
+pub static BRIGHT: AtomicU32 = AtomicU32::new(100);
+
+pub fn bright() -> u32 {
+    BRIGHT.load(Ordering::Relaxed).clamp(10, 100)
+}
 
 /// Ohne Antippen schließt sich das Menü nach dieser Zeit wieder
 pub const IDLE_CLOSE: Duration = Duration::from_secs(120);
@@ -53,6 +61,7 @@ pub enum Page {
     Wifi,
     Keyboard(Purpose),
     Update,
+    Brightness,
 }
 
 /// Was main.rs tun soll
@@ -65,6 +74,7 @@ pub enum Action {
     SetRoom(String),
     UpdateStation,
     FlashBoard,
+    SaveBrightness,
     Reboot,
 }
 
@@ -86,6 +96,9 @@ pub enum Btn {
     Ok,
     UpdateStation,
     FlashBoard,
+    Bright,
+    BrightDown,
+    BrightUp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,7 +139,7 @@ impl Menu {
 
     /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
     pub fn key(&self) -> String {
-        format!("{:?}|{}|{}|{}|{:?}|{}|{}", self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot)
+        format!("{:?}|{}|{}|{}|{:?}|{}|{}|{}", self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright())
     }
 
     /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
@@ -161,6 +174,15 @@ impl Menu {
             Btn::Updates => {
                 self.page = Page::Update;
                 self.msg.clear();
+            }
+            Btn::Bright => {
+                self.page = Page::Brightness;
+                self.msg.clear();
+            }
+            Btn::BrightDown | Btn::BrightUp => {
+                let step = if b == Btn::BrightUp { 10 } else { -10 };
+                BRIGHT.store((bright() as i32 + step).clamp(10, 100) as u32, Ordering::Relaxed);
+                return Action::SaveBrightness;
             }
             Btn::Reboot => {
                 if self.confirm_reboot {
@@ -255,8 +277,8 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((top_btn(w - M - 150.0), Btn::Close));
             let bw = (w * 0.36).min(300.0);
             let bx = w - M - bw;
-            let bh = ((h - TOP - 60.0) / 4.0 - 10.0).min(70.0);
-            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
+            let bh = ((h - TOP - 60.0) / 5.0 - 10.0).min(70.0);
+            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
                 v.push((Rect { x: bx, y: TOP + 6.0 + i as f32 * (bh + 10.0), w: bw, h: bh }, b));
             }
         }
@@ -298,6 +320,13 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((Rect { x: M + kw * 2.0, y, w: kw * 6.0 - gap, h: kh }, Btn::Space));
             v.push((Rect { x: M + kw * 8.0, y, w: kw * 3.0, h: kh }, Btn::Ok));
         }
+        Page::Brightness => {
+            v.push((top_btn(M), Btn::Back));
+            let bw = 120.0;
+            let y = TOP + 70.0;
+            v.push((Rect { x: M, y, w: bw, h: 110.0 }, Btn::BrightDown));
+            v.push((Rect { x: w - M - bw, y, w: bw, h: 110.0 }, Btn::BrightUp));
+        }
         Page::Update => {
             v.push((top_btn(M), Btn::Back));
             let bw = w - 2.0 * M;
@@ -315,6 +344,9 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Wifi => "WLAN".into(),
         Btn::Room => "Raum ändern".into(),
         Btn::Updates => "Updates".into(),
+        Btn::Bright => "Helligkeit".into(),
+        Btn::BrightDown => "−".into(),
+        Btn::BrightUp => "+".into(),
         Btn::Reboot => if m.confirm_reboot { "Wirklich neu starten?".into() } else { "Pi neu starten".into() },
         Btn::Rescan => "Neu suchen".into(),
         Btn::Net(i) => m.nets.as_ref().and_then(|n| n.get(i)).map(|n| n.ssid.clone()).unwrap_or_default(),
@@ -360,6 +392,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         Page::Keyboard(Purpose::WifiPass(s)) => format!("Passwort für {s}"),
         Page::Keyboard(Purpose::Room) => "Raum".into(),
         Page::Update => "Updates".into(),
+        Page::Brightness => "Helligkeit".into(),
     };
     let title_x = if m.page == Page::Main { M } else { M + 165.0 };
     r.text(&title, 30.0, title_x, 50.0, 0xffffff, 0, w - title_x - 180.0);
@@ -384,6 +417,15 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
             r.fill_rrect(M, fy, w - 2.0 * M, 52.0, 12.0, 0x161616);
             let shown = format!("{}|", m.text);
             r.text(&shown, 26.0, M + 16.0, fy + 35.0, 0xffffff, 0, w - 2.0 * M - 32.0);
+        }
+        Page::Brightness => {
+            // Balken zwischen den beiden Knöpfen
+            let (bx, bw) = (M + 120.0 + 24.0, w - 2.0 * (M + 120.0 + 24.0));
+            let y = TOP + 70.0 + 45.0;
+            r.fill_rrect(bx, y, bw, 20.0, 10.0, 0x262626);
+            let fill = bw * bright() as f32 / 100.0;
+            r.fill_rrect(bx, y, fill.max(20.0), 20.0, 10.0, 0xffffff);
+            r.text(&format!("{} %", bright()), 36.0, w / 2.0, y + 90.0, 0xffffff, 1, w);
         }
         Page::Update => {
             let ver = info.lines.iter().find(|(k, _)| k == "Station").map(|(_, v)| v.as_str()).unwrap_or("");
@@ -457,6 +499,25 @@ mod tests {
         assert_eq!(volume_corner(800, 480, 780.0, 240.0), None);
         assert_eq!(volume_corner(800, 480, 20.0, 20.0), None);
         assert_eq!(volume_corner(800, 480, 20.0, 460.0), None, "links unten bleibt das Menü");
+    }
+
+    #[test]
+    fn helligkeit_stellen() {
+        let mut m = Menu::new(Instant::now());
+        BRIGHT.store(100, Ordering::Relaxed);
+        assert_eq!(press(&mut m, Btn::Bright), Action::None);
+        assert_eq!(m.page, Page::Brightness);
+        assert_eq!(press(&mut m, Btn::BrightDown), Action::SaveBrightness);
+        assert_eq!(bright(), 90);
+        for _ in 0..20 {
+            press(&mut m, Btn::BrightDown);
+        }
+        assert_eq!(bright(), 10, "nie ganz dunkel");
+        press(&mut m, Btn::BrightUp);
+        assert_eq!(bright(), 20);
+        press(&mut m, Btn::Back);
+        assert_eq!(m.page, Page::Main);
+        BRIGHT.store(100, Ordering::Relaxed);
     }
 
     #[test]

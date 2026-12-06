@@ -292,6 +292,12 @@ fn menu_msg(app: &App, msg: impl Into<String>) {
 async fn menu_action(app: App, act: menu::Action) {
     match act {
         menu::Action::None | menu::Action::Close => {}
+        menu::Action::SaveBrightness => {
+            let _ = std::fs::create_dir_all("/var/lib/ida");
+            if let Err(e) = std::fs::write(BRIGHT_FILE, menu::bright().to_string()) {
+                tracing::warn!("Helligkeit speichern: {e}");
+            }
+        }
         menu::Action::Scan => {
             let nets = sys::wifi_scan().await.map(|v| {
                 v.as_array()
@@ -403,6 +409,9 @@ fn menu_lines(st: &Value) -> Vec<(String, String)> {
         ("Laufzeit".into(), format!("{} h {} min · {}", up / 3600, up / 60 % 60, st["temp_c"].as_f64().map(|t| format!("{t:.0} °C")).unwrap_or_default())),
     ]
 }
+/// Gespeicherte Display-Helligkeit (Prozent)
+const BRIGHT_FILE: &str = "/var/lib/ida/brightness";
+
 type App = Arc<Mutex<Inner>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -508,6 +517,9 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_timer = screen::Renderer::new(fb.w, fb.h);
         let mut page_media = screen::Renderer::new(fb.w, fb.h);
         let mut backlight = screen::Backlight::find();
+        if let Some(v) = std::fs::read_to_string(BRIGHT_FILE).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+            menu::BRIGHT.store(v.clamp(10, 100), std::sync::atomic::Ordering::Relaxed);
+        }
         let (fw, fh) = (fb.w, fb.h);
         let (tap_tx, tap_rx) = std::sync::mpsc::channel();
         touch::spawn(fw, fh, move |g| {
@@ -542,7 +554,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             };
             if let Some((m, lines, job)) = menu_view {
                 if let Some(b) = backlight.as_mut() {
-                    b.set(100);
+                    b.set(menu::bright());
                 }
                 let ssid = a_ssid(&lines);
                 if menu::draw(&mut r, &m, &menu::Info { lines: &lines, job: &job, ssid: &ssid }) {
@@ -591,7 +603,8 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             // Helligkeit: vom Server (über das Board), nachts gedimmt
             let level = cur.as_ref().and_then(|c| c.level).unwrap_or(if night { 10 } else { 100 });
             if let Some(b) = backlight.as_mut() {
-                b.set(if level <= 30 || night { 20 } else { 100 });
+                let user = menu::bright();
+                b.set(if level <= 30 || night { (user / 5).max(5) } else { user });
             }
             // jede Seite in ihr eigenes Bild (nur bei Änderung), dann nebeneinander ins Display
             dirty |= page_clock.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 });
