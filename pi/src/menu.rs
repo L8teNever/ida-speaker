@@ -334,6 +334,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         return false;
     }
     r.key = key;
+    r.from_menu = true;
     r.buf.fill(0);
     let (w, h) = (r.w as f32, r.h as f32);
     let title = match &m.page {
@@ -495,6 +496,19 @@ mod tests {
         m.page = Page::Keyboard(Purpose::Room);
         assert!(draw(&mut r, &m, &info));
         assert!(r.buf.iter().any(|p| *p != 0));
+    }
+
+    /// Nach dem Schließen keine Menü-Reste um die Uhr (die Uhr löscht sonst nur die Mitte)
+    #[test]
+    fn schliessen_ohne_reste() {
+        let mut r = Renderer::new(800, 480);
+        let m = Menu::new(Instant::now());
+        let lines = vec![("Station".to_string(), "0.6.1".to_string()), ("Raum".to_string(), "simon".to_string())];
+        draw(&mut r, &m, &Info { lines: &lines, job: &[], ssid: "" });
+        r.set_clock("19:32", "", 255);
+        let mut clean = Renderer::new(800, 480);
+        clean.set_clock("19:32", "", 255);
+        assert!(r.buf == clean.buf, "Bild nach dem Menü wie ohne Menü");
     }
 }
 

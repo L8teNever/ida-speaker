@@ -170,6 +170,7 @@ pub struct Renderer {
     media_font: fontdue::Font,
     /// Was die Mitte gerade zeigt (nur bei Änderung neu zeichnen)
     pub(crate) key: String,
+    pub(crate) from_menu: bool, // zuletzt war das Menü zu sehen (beim nächsten Bild alles löschen)
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -223,7 +224,7 @@ impl Renderer {
                 }
             }
         }
-        Renderer { w, h, buf: vec![0; w * h], band, font, text_font, media_font, key: String::new() }
+        Renderer { w, h, buf: vec![0; w * h], band, font, text_font, media_font, key: String::new(), from_menu: false }
     }
 
     fn text_width(font: &fontdue::Font, s: &str, px: f32, mono: bool) -> f32 {
@@ -285,8 +286,14 @@ impl Renderer {
         true
     }
 
-    /// Mittelfläche löschen (das Leuchtband bleibt unberührt)
+    /// Mittelfläche löschen (das Leuchtband bleibt unberührt). Kam vorher das Menü (zeichnet bis an den Rand),
+    /// wird alles gelöscht, sonst bleiben Reste davon um die Uhr stehen; das Leuchtband zeichnet main danach neu.
     fn clear_middle(&mut self) {
+        if self.from_menu {
+            self.from_menu = false;
+            self.buf.fill(0);
+            return;
+        }
         let m = GLOW as usize + 6;
         for y in m..self.h - m {
             for x in m..self.w - m {
