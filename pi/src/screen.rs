@@ -169,7 +169,7 @@ pub struct Renderer {
     text_font: fontdue::Font,
     media_font: fontdue::Font,
     /// Was die Mitte gerade zeigt (nur bei Änderung neu zeichnen)
-    key: String,
+    pub(crate) key: String,
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -320,7 +320,7 @@ impl Renderer {
     }
 
     /// Abgerundetes Rechteck mit weicher Kante
-    fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
+    pub(crate) fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
         let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hw).min(hh);
         for py in y.floor() as i32..(y + h).ceil() as i32 {
@@ -337,7 +337,7 @@ impl Renderer {
     }
 
     /// Gefülltes Dreieck, Kanten geglättet (4×4 Abtastpunkte pro Pixel)
-    fn fill_tri(&mut self, p: [(f32, f32); 3], color: u32) {
+    pub(crate) fn fill_tri(&mut self, p: [(f32, f32); 3], color: u32) {
         let edge = |a: (f32, f32), b: (f32, f32), x: f32, y: f32| (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
         let area = edge(p[0], p[1], p[2].0, p[2].1);
         if area.abs() < 0.01 {
@@ -363,7 +363,7 @@ impl Renderer {
     }
 
     /// Text in Farbe, links (align 0), mittig (1) oder rechts (2) an `x`; zu lang wird mit „…“ gekürzt
-    fn text(&mut self, s: &str, px: f32, x: f32, baseline: f32, color: u32, align: u8, max_w: f32) {
+    pub(crate) fn text(&mut self, s: &str, px: f32, x: f32, baseline: f32, color: u32, align: u8, max_w: f32) {
         let font = &self.media_font;
         let width = |t: &str| -> f32 { t.chars().map(|c| font.metrics(c, px).advance_width).sum() };
         let mut t = s.to_string();

@@ -4,6 +4,7 @@
 
 mod board;
 mod gateway;
+mod menu;
 mod screen;
 mod sys;
 mod touch;
@@ -57,6 +58,10 @@ struct Inner {
     touch_until: Option<Instant>,
     /// Display an bis (von IDA: „zeig das bis …“), Unix-Zeit in Sekunden
     ai_until: Option<u64>,
+    /// Einstellungsmenü am Display (offen = Some)
+    menu: Option<menu::Menu>,
+    /// letzter Status (wie auf der Verwaltungsseite), für das Menü
+    status: Value,
 }
 
 /// Spotify im Raum, wie der Server es meldet
@@ -179,17 +184,31 @@ async fn load_cover(app: App, url: String) {
 
 /// Antippen: nachts weckt es das Display (5 Minuten); auf dem Spotify-Screen bedienen die Knöpfe Spotify.
 /// `was_on` = Display leuchtete schon (sonst weckt der Tipp nur und drückt keinen Knopf).
-fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: bool) {
+/// Links unten öffnet das Einstellungsmenü; ist es offen, gehen alle Tipps dorthin (Ergebnis: was zu tun ist).
+fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: bool) -> menu::Action {
     let now = Instant::now();
     let mut a = app.lock().unwrap();
     if night {
         a.touch_until = Some(now + TOUCH_ON);
     }
     if !was_on {
-        return;
+        return menu::Action::None;
     }
-    let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else { return };
-    let Some(b) = screen::hit(w, h, tap.x, tap.y) else { return };
+    let room = a.room.clone();
+    if let Some(m) = a.menu.as_mut() {
+        let act = m.tap(w, h, tap.x, tap.y, &room, now);
+        if act == menu::Action::Close {
+            a.menu = None;
+        }
+        return act;
+    }
+    if menu::in_corner(h, tap.x, tap.y) {
+        tracing::info!("Display: Einstellungen");
+        a.menu = Some(menu::Menu::new(now));
+        return menu::Action::None;
+    }
+    let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else { return menu::Action::None };
+    let Some(b) = screen::hit(w, h, tap.x, tap.y) else { return menu::Action::None };
     let action = match b {
         screen::Button::Prev => "prev",
         screen::Button::Next => "next",
@@ -204,6 +223,130 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     };
     tracing::info!("Display: {action}");
     usb::send_up(&json!({"type": "media", "action": action}));
+    menu::Action::None
+}
+
+/// Meldung ins offene Menü schreiben
+fn menu_msg(app: &App, msg: impl Into<String>) {
+    if let Some(m) = app.lock().unwrap().menu.as_mut() {
+        m.msg = msg.into();
+    }
+}
+
+/// Knopf im Menü ausführen (im Hintergrund, das Ergebnis erscheint als Meldung im Menü)
+async fn menu_action(app: App, act: menu::Action) {
+    match act {
+        menu::Action::None | menu::Action::Close => {}
+        menu::Action::Scan => {
+            let nets = sys::wifi_scan().await.map(|v| {
+                v.as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|n| menu::Net {
+                        ssid: n["ssid"].as_str().unwrap_or("").to_string(),
+                        signal: n["signal"].as_u64().unwrap_or(0) as u32,
+                        secure: n["secure"].as_bool().unwrap_or(false),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let mut a = app.lock().unwrap();
+            if let Some(m) = a.menu.as_mut() {
+                match nets {
+                    Ok(n) => m.nets = Some(n),
+                    Err(e) => {
+                        m.nets = Some(Vec::new());
+                        m.msg = format!("Suche fehlgeschlagen: {e}");
+                    }
+                }
+            }
+        }
+        menu::Action::Connect { ssid, pass } => {
+            let r = sys::wifi_connect(&ssid, &pass).await;
+            menu_msg(&app, match r {
+                Ok(_) => format!("Verbunden mit {ssid}"),
+                Err(e) if e.contains("Secrets") || e.contains("password") => "Passwort falsch".to_string(),
+                Err(e) => format!("Fehler: {e}"),
+            });
+            tokio::spawn(refresh_status(app.clone()));
+        }
+        menu::Action::SetRoom(room) => {
+            let r = set_room(&app, &room);
+            menu_msg(&app, match r {
+                Ok(()) => format!("Raum ist jetzt „{room}“"),
+                Err(e) => format!("Fehler: {e}"),
+            });
+            tokio::spawn(refresh_status(app.clone()));
+        }
+        menu::Action::UpdateStation => {
+            let r = station_update().await;
+            menu_msg(&app, r.unwrap_or_else(|e| format!("Update fehlgeschlagen: {e}")));
+        }
+        menu::Action::FlashBoard => {
+            let tag = match board::releases().await {
+                Ok(v) => v[0]["tag"].as_str().map(str::to_string),
+                Err(e) => {
+                    menu_msg(&app, format!("Keine Verbindung zu GitHub: {e}"));
+                    return;
+                }
+            };
+            let Some(tag) = tag else {
+                menu_msg(&app, "Keine Firmware gefunden");
+                return;
+            };
+            match start_flash(&app, tag.clone(), false) {
+                Ok(()) => menu_msg(&app, format!("Flashe {tag} …")),
+                Err(e) => menu_msg(&app, e),
+            }
+        }
+        menu::Action::Reboot => {
+            if let Err(e) = sys::run("systemctl", &["reboot"]).await {
+                menu_msg(&app, format!("Fehler: {e}"));
+            }
+        }
+    }
+}
+
+/// Status neu holen (für Menü und Hinweiszeile)
+async fn refresh_status(app: App) {
+    let room = app.lock().unwrap().room.clone();
+    let mut st = sys::status(&room).await;
+    st["board_port"] = json!(usb::port().or_else(board::find_port));
+    st["gateway"] = json!(gateway::status());
+    let ip = st["ip"][0].as_str().unwrap_or("").to_string();
+    let mut a = app.lock().unwrap();
+    a.hint = if ip.is_empty() { "Kein Netzwerk · WLAN einrichten".to_string() } else { String::new() };
+    a.status = st;
+}
+
+/// Zeilen der Übersicht im Menü (wie auf der Verwaltungsseite)
+fn menu_lines(st: &Value) -> Vec<(String, String)> {
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let wifi = match st["wifi"]["ssid"].as_str() {
+        Some(n) if !n.is_empty() => format!("{n} ({} %)", st["wifi"]["signal"].as_u64().unwrap_or(0)),
+        _ => "nicht verbunden".into(),
+    };
+    let ips: Vec<String> = st["ip"].as_array().cloned().unwrap_or_default().iter().filter_map(|i| i.as_str().map(str::to_string)).take(2).collect();
+    let up = st["uptime_s"].as_u64().unwrap_or(0);
+    let connect = &st["connect"];
+    let ida_connect = if !connect["installed"].as_bool().unwrap_or(false) {
+        "nicht installiert".to_string()
+    } else if connect["running"].as_bool().unwrap_or(false) {
+        "läuft".into()
+    } else {
+        "gestoppt".into()
+    };
+    let gw = s(&st["gateway"]);
+    vec![
+        ("Station".into(), env!("CARGO_PKG_VERSION").into()),
+        ("Raum".into(), s(&st["room"])),
+        ("WLAN".into(), wifi),
+        ("IP".into(), if ips.is_empty() { "–".into() } else { ips.join(", ") }),
+        ("Board".into(), if st["board_port"].is_string() { "am USB".into() } else { "nicht gefunden".into() }),
+        ("Server".into(), if gw.is_empty() { "–".into() } else { gw }),
+        ("ida-connect".into(), ida_connect),
+        ("Laufzeit".into(), format!("{} h {} min · {}", up / 3600, up / 60 % 60, st["temp_c"].as_f64().map(|t| format!("{t:.0} °C")).unwrap_or_default())),
+    ]
 }
 type App = Arc<Mutex<Inner>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -263,7 +406,7 @@ async fn main() {
             on_station_msg(&a, v)
         });
     }
-    spawn_display(app.clone());
+    spawn_display(app.clone(), tokio::runtime::Handle::current());
     tokio::spawn(hint_loop(app.clone()));
     {
         let (a1, a2) = (app.clone(), app.clone());
@@ -291,7 +434,7 @@ fn shown(a: &Inner, now: Instant) -> Option<Shown> {
 }
 
 /// Display in eigenem Thread: Uhr oder Spotify-Screen, Rand-Leuchten, Nachtmodus. Läuft ohne Framebuffer (z. B. am PC) einfach nicht.
-fn spawn_display(app: App) {
+fn spawn_display(app: App, rt: tokio::runtime::Handle) {
     std::thread::spawn(move || {
         let path = std::env::var("IDA_FB").unwrap_or_else(|_| "/dev/fb0".into());
         let mut fb = loop {
@@ -322,7 +465,31 @@ fn spawn_display(app: App) {
             let night = is_night(hour);
             // Antippen zuerst: es kann das Display wecken
             while let Ok(tap) = tap_rx.try_recv() {
-                on_tap(&app, tap, fw, fh, lit, night);
+                let act = on_tap(&app, tap, fw, fh, lit, night);
+                if act != menu::Action::None {
+                    rt.spawn(menu_action(app.clone(), act));
+                }
+            }
+            // Einstellungsmenü: füllt das ganze Display, schließt sich ohne Antippen nach 2 Minuten
+            let menu_view = {
+                let mut a = app.lock().unwrap();
+                if a.menu.as_ref().is_some_and(|m| now.saturating_duration_since(m.last) > menu::IDLE_CLOSE) {
+                    a.menu = None;
+                }
+                a.menu.clone().map(|m| (m, menu_lines(&a.status), a.job.clone()))
+            };
+            if let Some((m, lines, job)) = menu_view {
+                if let Some(b) = backlight.as_mut() {
+                    b.set(100);
+                }
+                let ssid = a_ssid(&lines);
+                if menu::draw(&mut r, &m, &menu::Info { lines: &lines, job: &job, ssid: &ssid }) {
+                    fb.blit(&r.buf, r.w, r.h);
+                }
+                lit = true;
+                was_animating = true; // danach das Leuchtband neu zeichnen
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
             }
             let (cur, hint, media, cover, on) = {
                 let mut a = app.lock().unwrap();
@@ -386,14 +553,18 @@ fn spawn_display(app: App) {
 }
 
 /// Hinweiszeile unter der Uhr: nur wenn etwas fehlt (kein Netzwerk), sonst steht dort nichts.
+/// Bei offenem Menü öfter, damit es aktuell ist.
 async fn hint_loop(app: App) {
     loop {
-        let st = sys::status("").await;
-        let ip = st["ip"][0].as_str().unwrap_or("").to_string();
-        let hint = if ip.is_empty() { "Kein Netzwerk · WLAN einrichten".to_string() } else { String::new() };
-        app.lock().unwrap().hint = hint;
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        refresh_status(app.clone()).await;
+        let open = app.lock().unwrap().menu.is_some();
+        tokio::time::sleep(Duration::from_secs(if open { 3 } else { 10 })).await;
     }
+}
+
+/// Name des verbundenen WLANs aus den Menüzeilen („Name (80 %)“)
+fn a_ssid(lines: &[(String, String)]) -> String {
+    lines.iter().find(|(k, _)| k == "WLAN").map(|(_, v)| v.rsplit_once(" (").map(|x| x.0).unwrap_or(v).to_string()).unwrap_or_default()
 }
 
 async fn status(State(app): State<App>) -> Json<Value> {
@@ -441,26 +612,30 @@ async fn board_reboot() -> Res {
 
 /// Neues pi-station aus dem Release holen und neu starten (ohne neue SD-Karte).
 async fn self_update() -> Res {
+    station_update().await.map(|m| Json(json!({"ok": true, "msg": m}))).map_err(bad)
+}
+
+async fn station_update() -> Result<String, String> {
     let url = "https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/pi-station-aarch64";
     let bytes = reqwest::get(url)
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| bad(e.to_string()))?
+        .map_err(|e| e.to_string())?
         .bytes()
         .await
-        .map_err(|e| bad(e.to_string()))?;
+        .map_err(|e| e.to_string())?;
     if bytes.len() < 1_000_000 {
-        return Err(bad("Datei zu klein".into()));
+        return Err("Datei zu klein".into());
     }
     let tmp = "/usr/local/bin/pi-station.new";
-    std::fs::write(tmp, &bytes).map_err(|e| bad(e.to_string()))?;
-    sys::run("chmod", &["755", tmp]).await.map_err(bad)?;
-    std::fs::rename(tmp, "/usr/local/bin/pi-station").map_err(|e| bad(e.to_string()))?;
+    std::fs::write(tmp, &bytes).map_err(|e| e.to_string())?;
+    sys::run("chmod", &["755", tmp]).await?;
+    std::fs::rename(tmp, "/usr/local/bin/pi-station").map_err(|e| e.to_string())?;
     tokio::spawn(async {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let _ = sys::run("systemctl", &["restart", "pi-station"]).await;
     });
-    Ok(Json(json!({"ok": true, "msg": "Aktualisiert, startet neu"})))
+    Ok("Aktualisiert, startet neu".into())
 }
 
 async fn wifi_scan() -> Res {
@@ -515,10 +690,16 @@ struct Flash {
     erase: bool,
 }
 async fn fw_flash(State(app): State<App>, Json(f): Json<Flash>) -> Res {
+    start_flash(&app, f.tag, f.erase).map_err(|e| err(StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Flashen im Hintergrund starten (Fortschritt in `job`)
+fn start_flash(app: &App, tag: String, erase: bool) -> Result<(), String> {
     {
         let mut a = app.lock().unwrap();
         if a.job_running {
-            return Err(err(StatusCode::CONFLICT, "Es läuft schon ein Vorgang"));
+            return Err("Es läuft schon ein Vorgang".into());
         }
         a.job_running = true;
         a.job.clear();
@@ -526,7 +707,7 @@ async fn fw_flash(State(app): State<App>, Json(f): Json<Flash>) -> Res {
     let app2 = app.clone();
     tokio::spawn(async move {
         let log = |m: String| app2.lock().unwrap().job.push(m);
-        let r = board::flash(&f.tag, f.erase, log).await;
+        let r = board::flash(&tag, erase, log).await;
         let mut a = app2.lock().unwrap();
         match r {
             Ok(()) => a.job.push("OK".into()),
@@ -534,7 +715,7 @@ async fn fw_flash(State(app): State<App>, Json(f): Json<Flash>) -> Res {
         }
         a.job_running = false;
     });
-    Ok(Json(json!({"ok": true})))
+    Ok(())
 }
 
 async fn job(State(app): State<App>) -> Json<Value> {
@@ -573,12 +754,17 @@ struct Room {
     room: String,
 }
 async fn room_set(State(app): State<App>, Json(r): Json<Room>) -> Res {
-    let room = r.room.trim().to_string();
+    set_room(&app, &r.room).map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+fn set_room(app: &App, room: &str) -> Result<(), String> {
+    let room = room.trim().to_string();
     let _ = std::fs::create_dir_all("/etc/ida");
-    std::fs::write("/etc/ida/room", &room).map_err(|e| bad(e.to_string()))?;
+    std::fs::write("/etc/ida/room", &room).map_err(|e| e.to_string())?;
     app.lock().unwrap().room = room;
     board::reprovision(); // das Board bekommt den neuen Raum
-    Ok(Json(json!({"ok": true})))
+    Ok(())
 }
 
 async fn reboot() -> Res {

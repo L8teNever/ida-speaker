@@ -42,6 +42,14 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 - **Imager:** `rpi-imager --repo …/pi-latest/os-list.json` zeigt „IDA Station“ mit WLAN-Einstellungen.
 - Später: USB-Rahmenprotokoll, Gateway, Hotspot, IDA-Einbindung (wie in den Phasen unten).
 
+## Stand pi-station 0.6 (2026-12-06, abends)
+
+- **Einstellungen am Display** (`pi/src/menu.rs`): Antippen links unten (120 × 120 px) öffnet ein bildschirmfüllendes Menü,
+  nachts erst nach dem Wecken. Übersicht wie auf der Verwaltungsseite (Version, Raum, WLAN, IP, Board, Server, ida-connect,
+  Laufzeit/Temperatur), dazu: WLAN suchen und verbinden (Passwort über Bildschirmtastatur, QWERTZ mit Umlauten und
+  Sonderzeichen), Raum ändern, Station aktualisieren, Board mit der neuesten Firmware flashen (NVS bleibt), Pi neu starten
+  (mit Nachfrage). Ohne Antippen schließt es sich nach 2 Minuten.
+
 ## Stand pi-station 0.5 (2026-12-06, abends)
 
 - **Nachtmodus:** 22–7 Uhr ist das Display aus (Hintergrundbeleuchtung 0, Bild schwarz). Antippen weckt es für 5 Minuten

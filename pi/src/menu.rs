@@ -1,0 +1,534 @@
+//! Einstellungen direkt am Display: Antippen links unten öffnet das Menü. Zeigt dasselbe wie die Übersicht der
+//! Verwaltungsseite und kann WLAN wählen (mit Bildschirmtastatur), den Raum ändern, Station und Board aktualisieren
+//! und den Pi neu starten. Das Menü selbst rechnet nur (Seiten, Knöpfe, Tastatur); was ein Knopf auslöst,
+//! erledigt main.rs (`Action`).
+
+use crate::screen::Renderer;
+use std::time::{Duration, Instant};
+
+/// Ohne Antippen schließt sich das Menü nach dieser Zeit wieder
+pub const IDLE_CLOSE: Duration = Duration::from_secs(120);
+/// Ecke links unten, die das Menü öffnet (Pixel)
+pub const CORNER: f32 = 120.0;
+
+/// Liegt das Antippen in der Ecke links unten?
+pub fn in_corner(h: usize, x: f32, y: f32) -> bool {
+    x < CORNER && y > h as f32 - CORNER
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Net {
+    pub ssid: String,
+    pub signal: u32,
+    pub secure: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Purpose {
+    /// Passwort für dieses WLAN
+    WifiPass(String),
+    Room,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Main,
+    Wifi,
+    Keyboard(Purpose),
+    Update,
+}
+
+/// Was main.rs tun soll
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    None,
+    Close,
+    Scan,
+    Connect { ssid: String, pass: String },
+    SetRoom(String),
+    UpdateStation,
+    FlashBoard,
+    Reboot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Btn {
+    Close,
+    Back,
+    Wifi,
+    Room,
+    Updates,
+    Reboot,
+    Rescan,
+    Net(usize),
+    Key(char),
+    Shift,
+    Symbols,
+    Backspace,
+    Space,
+    Ok,
+    UpdateStation,
+    FlashBoard,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Menu {
+    pub page: Page,
+    /// Eingabe der Tastatur
+    pub text: String,
+    pub shift: bool,
+    pub symbols: bool,
+    /// gefundene WLANs; None = sucht gerade
+    pub nets: Option<Vec<Net>>,
+    /// Meldung unten (Ergebnis der letzten Aktion)
+    pub msg: String,
+    /// Neustart: erster Tipp fragt nach, zweiter startet neu
+    pub confirm_reboot: bool,
+    /// letztes Antippen (schließt sich nach IDLE_CLOSE)
+    pub last: Instant,
+}
+
+impl Menu {
+    pub fn new(now: Instant) -> Menu {
+        Menu { page: Page::Main, text: String::new(), shift: false, symbols: false, nets: None, msg: String::new(), confirm_reboot: false, last: now }
+    }
+
+    /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
+    pub fn key(&self) -> String {
+        format!("{:?}|{}|{}|{}|{:?}|{}|{}", self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot)
+    }
+
+    /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
+    pub fn tap(&mut self, w: usize, h: usize, x: f32, y: f32, room: &str, now: Instant) -> Action {
+        self.last = now;
+        let Some(b) = buttons(self, w, h).into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| b) else {
+            return Action::None;
+        };
+        if b != Btn::Reboot {
+            self.confirm_reboot = false;
+        }
+        match b {
+            Btn::Close => return Action::Close,
+            Btn::Back => {
+                self.page = match self.page {
+                    Page::Keyboard(Purpose::WifiPass(_)) => Page::Wifi,
+                    _ => Page::Main,
+                };
+                self.msg.clear();
+            }
+            Btn::Wifi => {
+                self.page = Page::Wifi;
+                self.msg.clear();
+                self.nets = None;
+                return Action::Scan;
+            }
+            Btn::Rescan => {
+                self.nets = None;
+                return Action::Scan;
+            }
+            Btn::Room => self.keyboard(Purpose::Room, room),
+            Btn::Updates => {
+                self.page = Page::Update;
+                self.msg.clear();
+            }
+            Btn::Reboot => {
+                if self.confirm_reboot {
+                    self.msg = "Pi startet neu …".into();
+                    return Action::Reboot;
+                }
+                self.confirm_reboot = true;
+            }
+            Btn::Net(i) => {
+                let Some(n) = self.nets.as_ref().and_then(|n| n.get(i)).cloned() else { return Action::None };
+                if !n.secure {
+                    self.msg = format!("Verbinde mit {} …", n.ssid);
+                    return Action::Connect { ssid: n.ssid, pass: String::new() };
+                }
+                self.keyboard(Purpose::WifiPass(n.ssid), "");
+            }
+            Btn::Key(c) => {
+                if self.text.chars().count() < 64 {
+                    self.text.push(c);
+                }
+                self.shift = false; // wie am Handy: Großschreibung gilt für einen Buchstaben
+            }
+            Btn::Shift => self.shift = !self.shift,
+            Btn::Symbols => {
+                self.symbols = !self.symbols;
+                self.shift = false;
+            }
+            Btn::Backspace => {
+                self.text.pop();
+            }
+            Btn::Space => self.text.push(' '),
+            Btn::Ok => {
+                let text = std::mem::take(&mut self.text);
+                match self.page.clone() {
+                    Page::Keyboard(Purpose::WifiPass(ssid)) => {
+                        self.page = Page::Wifi;
+                        self.msg = format!("Verbinde mit {ssid} …");
+                        return Action::Connect { ssid, pass: text };
+                    }
+                    Page::Keyboard(Purpose::Room) => {
+                        let room = text.trim().to_string();
+                        self.page = Page::Main;
+                        if room.is_empty() {
+                            self.msg = "Raum darf nicht leer sein".into();
+                            return Action::None;
+                        }
+                        self.msg = format!("Raum: {room}");
+                        return Action::SetRoom(room);
+                    }
+                    _ => {}
+                }
+            }
+            Btn::UpdateStation => {
+                self.msg = "Lade neue Station …".into();
+                return Action::UpdateStation;
+            }
+            Btn::FlashBoard => {
+                self.msg = "Suche neueste Firmware …".into();
+                return Action::FlashBoard;
+            }
+        }
+        Action::None
+    }
+
+    fn keyboard(&mut self, p: Purpose, prefill: &str) {
+        self.page = Page::Keyboard(p);
+        self.text = prefill.to_string();
+        self.shift = false;
+        self.symbols = false;
+        self.msg.clear();
+    }
+}
+
+const KEYS: [&str; 4] = ["1234567890ß", "qwertzuiopü", "asdfghjklöä", "yxcvbnm-"];
+const SYMS: [&str; 4] = ["1234567890?", "!@#$%&*()+=", "/\\:;'\",.<>~", "_[]{}|^`"];
+
+/// Zeichen einer Taste (mit Umschalten)
+fn key_char(c: char, shift: bool) -> char {
+    if shift { c.to_uppercase().next().filter(|u| *u != 'S' || c == 's').unwrap_or(c) } else { c }
+}
+
+const M: f32 = 18.0;
+const TOP: f32 = 76.0;
+
+/// Alle Knöpfe der aktuellen Seite mit ihrer Fläche (für Zeichnen und Antippen)
+pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
+    let (w, h) = (w as f32, h as f32);
+    let mut v = Vec::new();
+    let top_btn = |x: f32| Rect { x, y: 12.0, w: 150.0, h: 52.0 };
+    match &m.page {
+        Page::Main => {
+            v.push((top_btn(w - M - 150.0), Btn::Close));
+            let bw = (w * 0.36).min(300.0);
+            let bx = w - M - bw;
+            let bh = ((h - TOP - 60.0) / 4.0 - 10.0).min(70.0);
+            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
+                v.push((Rect { x: bx, y: TOP + 6.0 + i as f32 * (bh + 10.0), w: bw, h: bh }, b));
+            }
+        }
+        Page::Wifi => {
+            v.push((top_btn(M), Btn::Back));
+            v.push((top_btn(w - M - 150.0), Btn::Rescan));
+            let row = 56.0;
+            let n = m.nets.as_ref().map(|n| n.len()).unwrap_or(0);
+            let fit = ((h - TOP - 50.0) / row).floor().max(1.0) as usize;
+            for i in 0..n.min(fit) {
+                v.push((Rect { x: M, y: TOP + 4.0 + i as f32 * row, w: w - 2.0 * M, h: row - 6.0 }, Btn::Net(i)));
+            }
+        }
+        Page::Keyboard(_) => {
+            v.push((top_btn(M), Btn::Back));
+            let rows = 5.0;
+            let gap = 6.0;
+            let kh = ((h - 150.0) / rows - gap).min(58.0);
+            let y0 = h - M - rows * (kh + gap) + gap;
+            let kw = (w - 2.0 * M) / 11.0;
+            let set = if m.symbols { SYMS } else { KEYS };
+            for (r, line) in set.iter().enumerate() {
+                let y = y0 + r as f32 * (kh + gap);
+                let mut x = M;
+                if r == 3 {
+                    v.push((Rect { x, y, w: kw * 1.5 - gap, h: kh }, Btn::Shift));
+                    x += kw * 1.5;
+                }
+                for c in line.chars() {
+                    v.push((Rect { x, y, w: kw - gap, h: kh }, Btn::Key(key_char(c, m.shift))));
+                    x += kw;
+                }
+                if r == 3 {
+                    v.push((Rect { x, y, w: w - M - x, h: kh }, Btn::Backspace));
+                }
+            }
+            let y = y0 + 4.0 * (kh + gap);
+            v.push((Rect { x: M, y, w: kw * 2.0 - gap, h: kh }, Btn::Symbols));
+            v.push((Rect { x: M + kw * 2.0, y, w: kw * 6.0 - gap, h: kh }, Btn::Space));
+            v.push((Rect { x: M + kw * 8.0, y, w: kw * 3.0, h: kh }, Btn::Ok));
+        }
+        Page::Update => {
+            v.push((top_btn(M), Btn::Back));
+            let bw = w - 2.0 * M;
+            v.push((Rect { x: M, y: TOP + 50.0, w: bw, h: 66.0 }, Btn::UpdateStation));
+            v.push((Rect { x: M, y: TOP + 130.0, w: bw, h: 66.0 }, Btn::FlashBoard));
+        }
+    }
+    v
+}
+
+fn label(m: &Menu, b: Btn) -> String {
+    match b {
+        Btn::Close => "Schließen".into(),
+        Btn::Back => "Zurück".into(),
+        Btn::Wifi => "WLAN".into(),
+        Btn::Room => "Raum ändern".into(),
+        Btn::Updates => "Updates".into(),
+        Btn::Reboot => if m.confirm_reboot { "Wirklich neu starten?".into() } else { "Pi neu starten".into() },
+        Btn::Rescan => "Neu suchen".into(),
+        Btn::Net(i) => m.nets.as_ref().and_then(|n| n.get(i)).map(|n| n.ssid.clone()).unwrap_or_default(),
+        Btn::Key(c) => c.to_string(),
+        Btn::Shift => if m.shift { "ABC".into() } else { "abc".into() },
+        Btn::Symbols => if m.symbols { "ABC".into() } else { "?123".into() },
+        Btn::Backspace => "⌫".into(),
+        Btn::Space => "Leerzeichen".into(),
+        Btn::Ok => if matches!(m.page, Page::Keyboard(Purpose::WifiPass(_))) { "Verbinden".into() } else { "Speichern".into() },
+        Btn::UpdateStation => "Station aktualisieren".into(),
+        Btn::FlashBoard => "Board: neueste Firmware flashen".into(),
+    }
+}
+
+/// Was das Menü an Infos braucht (aus dem Status, wie auf der Verwaltungsseite)
+pub struct Info<'a> {
+    /// Zeilen „Bezeichnung – Wert“ für die Übersicht
+    pub lines: &'a [(String, String)],
+    /// letzte Zeilen des laufenden Vorgangs (Flashen)
+    pub job: &'a [String],
+    /// verbundenes WLAN
+    pub ssid: &'a str,
+}
+
+const BG_BTN: u32 = 0x262626;
+const BG_ACCENT: u32 = 0x1f6feb;
+const BG_WARN: u32 = 0xb3261e;
+const GRAY: u32 = 0x9a9a9a;
+
+/// Menü bildschirmfüllend zeichnen. Liefert true, wenn sich etwas geändert hat.
+pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
+    let key = format!("menu|{}|{:?}|{:?}|{}", m.key(), info.lines, info.job, info.ssid);
+    if r.key == key {
+        return false;
+    }
+    r.key = key;
+    r.buf.fill(0);
+    let (w, h) = (r.w as f32, r.h as f32);
+    let title = match &m.page {
+        Page::Main => "Einstellungen".to_string(),
+        Page::Wifi => "WLAN".into(),
+        Page::Keyboard(Purpose::WifiPass(s)) => format!("Passwort für {s}"),
+        Page::Keyboard(Purpose::Room) => "Raum".into(),
+        Page::Update => "Updates".into(),
+    };
+    let title_x = if m.page == Page::Main { M } else { M + 165.0 };
+    r.text(&title, 30.0, title_x, 50.0, 0xffffff, 0, w - title_x - 180.0);
+
+    match &m.page {
+        Page::Main => {
+            let col = w - 2.0 * M - (w * 0.36).min(300.0) - 20.0;
+            let mut y = TOP + 26.0;
+            for (k, v) in info.lines {
+                r.text(k, 20.0, M, y, GRAY, 0, col * 0.38);
+                r.text(v, 20.0, M + col * 0.4, y, 0xffffff, 0, col * 0.6);
+                y += 32.0;
+            }
+        }
+        Page::Wifi => match &m.nets {
+            None => r.text("Suche WLANs …", 24.0, w / 2.0, h / 2.0, GRAY, 1, w),
+            Some(n) if n.is_empty() => r.text("Kein WLAN gefunden", 24.0, w / 2.0, h / 2.0, GRAY, 1, w),
+            Some(_) => {}
+        },
+        Page::Keyboard(_) => {
+            let fy = TOP + 4.0;
+            r.fill_rrect(M, fy, w - 2.0 * M, 52.0, 12.0, 0x161616);
+            let shown = format!("{}|", m.text);
+            r.text(&shown, 26.0, M + 16.0, fy + 35.0, 0xffffff, 0, w - 2.0 * M - 32.0);
+        }
+        Page::Update => {
+            let ver = info.lines.iter().find(|(k, _)| k == "Station").map(|(_, v)| v.as_str()).unwrap_or("");
+            r.text(&format!("Station {ver} · Board-Updates laufen über das USB-Kabel"), 20.0, M, TOP + 26.0, GRAY, 0, w - 2.0 * M);
+            let mut y = TOP + 240.0;
+            for l in info.job.iter().rev().take(4).collect::<Vec<_>>().into_iter().rev() {
+                r.text(l, 18.0, M, y, GRAY, 0, w - 2.0 * M);
+                y += 26.0;
+            }
+        }
+    }
+
+    for (rc, b) in buttons(m, r.w, r.h) {
+        let bg = match b {
+            Btn::Ok => BG_ACCENT,
+            Btn::Reboot if m.confirm_reboot => BG_WARN,
+            Btn::Shift if m.shift => 0x4a4a4a,
+            Btn::Net(i) if m.nets.as_ref().and_then(|n| n.get(i)).is_some_and(|n| n.ssid == info.ssid) => 0x1d3557,
+            _ => BG_BTN,
+        };
+        r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0_f32.min(rc.h / 3.0), bg);
+        let size = if matches!(b, Btn::Key(_)) { 26.0 } else { 22.0 };
+        let base = rc.y + rc.h / 2.0 + size * 0.36;
+        match b {
+            Btn::Net(i) => {
+                let n = &m.nets.as_ref().unwrap()[i];
+                r.text(&n.ssid, 22.0, rc.x + 18.0, base, 0xffffff, 0, rc.w - 200.0);
+                let side = format!("{}{} %", if n.secure { "gesichert · " } else { "" }, n.signal);
+                r.text(&side, 18.0, rc.x + rc.w - 18.0, base, GRAY, 2, 180.0);
+            }
+            Btn::Backspace => {
+                // Pfeil nach links mit Kasten
+                let (cx, cy) = (rc.x + rc.w / 2.0, rc.y + rc.h / 2.0);
+                r.fill_tri([(cx - 22.0, cy), (cx - 8.0, cy - 12.0), (cx - 8.0, cy + 12.0)], 0xffffff);
+                r.fill_rrect(cx - 8.0, cy - 12.0, 30.0, 24.0, 4.0, 0xffffff);
+            }
+            _ => {
+                let t = label(m, b);
+                r.text(&t, size, rc.x + rc.w / 2.0, base, 0xffffff, 1, rc.w - 12.0);
+            }
+        }
+    }
+
+    if !m.msg.is_empty() && !matches!(m.page, Page::Keyboard(_)) {
+        r.text(&m.msg, 20.0, M, h - M - 6.0, 0xffd166, 0, w - 2.0 * M);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn center(m: &Menu, b: Btn) -> (f32, f32) {
+        let (r, _) = buttons(m, 800, 480).into_iter().find(|(_, x)| *x == b).expect("Knopf fehlt");
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    fn press(m: &mut Menu, b: Btn) -> Action {
+        let (x, y) = center(m, b);
+        m.tap(800, 480, x, y, "simon", Instant::now())
+    }
+
+    #[test]
+    fn ecke_links_unten() {
+        assert!(in_corner(480, 20.0, 460.0));
+        assert!(!in_corner(480, 400.0, 460.0));
+        assert!(!in_corner(480, 20.0, 100.0));
+    }
+
+    #[test]
+    fn wlan_mit_passwort() {
+        let mut m = Menu::new(Instant::now());
+        assert_eq!(press(&mut m, Btn::Wifi), Action::Scan);
+        assert_eq!(m.page, Page::Wifi);
+        m.nets = Some(vec![Net { ssid: "Zuhause".into(), signal: 80, secure: true }, Net { ssid: "Offen".into(), signal: 40, secure: false }]);
+        press(&mut m, Btn::Net(0));
+        assert_eq!(m.page, Page::Keyboard(Purpose::WifiPass("Zuhause".into())));
+        press(&mut m, Btn::Shift);
+        press(&mut m, Btn::Key('A'));
+        press(&mut m, Btn::Key('b'));
+        press(&mut m, Btn::Symbols);
+        press(&mut m, Btn::Key('!'));
+        press(&mut m, Btn::Key('1'));
+        press(&mut m, Btn::Backspace);
+        assert_eq!(m.text, "Ab!");
+        assert_eq!(press(&mut m, Btn::Ok), Action::Connect { ssid: "Zuhause".into(), pass: "Ab!".into() });
+        assert_eq!(m.page, Page::Wifi);
+        // offenes WLAN: sofort verbinden
+        assert_eq!(press(&mut m, Btn::Net(1)), Action::Connect { ssid: "Offen".into(), pass: String::new() });
+    }
+
+    #[test]
+    fn raum_und_neustart() {
+        let mut m = Menu::new(Instant::now());
+        press(&mut m, Btn::Room);
+        assert_eq!(m.text, "simon", "Tastatur mit aktuellem Raum");
+        press(&mut m, Btn::Key('2'));
+        assert_eq!(press(&mut m, Btn::Ok), Action::SetRoom("simon2".into()));
+        assert_eq!(press(&mut m, Btn::Reboot), Action::None, "erst nachfragen");
+        assert!(m.confirm_reboot);
+        assert_eq!(press(&mut m, Btn::Reboot), Action::Reboot);
+        assert_eq!(press(&mut m, Btn::Close), Action::Close);
+    }
+
+    #[test]
+    fn tastatur_passt_aufs_display() {
+        let mut m = Menu::new(Instant::now());
+        m.page = Page::Keyboard(Purpose::Room);
+        for (w, h) in [(800, 480), (1024, 600), (720, 720)] {
+            for (r, b) in buttons(&m, w, h) {
+                assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w as f32 + 0.5 && r.y + r.h <= h as f32 + 0.5, "{b:?} ragt raus ({w}×{h})");
+            }
+        }
+        assert_eq!(key_char('ß', true), 'ß');
+        assert_eq!(key_char('ü', true), 'Ü');
+    }
+
+    #[test]
+    fn zeichnet() {
+        let mut r = Renderer::new(800, 480);
+        let mut m = Menu::new(Instant::now());
+        let lines = vec![("Station".to_string(), "0.5.0".to_string())];
+        let info = Info { lines: &lines, job: &[], ssid: "" };
+        assert!(draw(&mut r, &m, &info));
+        assert!(!draw(&mut r, &m, &info), "ohne Änderung nicht neu zeichnen");
+        m.page = Page::Keyboard(Purpose::Room);
+        assert!(draw(&mut r, &m, &info));
+        assert!(r.buf.iter().any(|p| *p != 0));
+    }
+}
+
+#[cfg(test)]
+mod bilder {
+    use super::*;
+    /// Nur von Hand: MENU_PPM=/tmp/x cargo test bilder -- --ignored
+    #[test]
+    #[ignore]
+    fn bilder_schreiben() {
+        let dir = std::env::var("MENU_PPM").unwrap();
+        let lines: Vec<(String, String)> = [("Station", "0.6.0"), ("Raum", "simon"), ("WLAN", "FRITZ!Box WLAN 7170 (72 %)"), ("IP", "192.168.178.53"), ("Board", "am USB"), ("Server", "verbunden"), ("ida-connect", "läuft"), ("Laufzeit", "2 h 14 min · 48 °C")]
+            .iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let job = vec!["Lade ida-board-full.bin …".to_string(), "1830 KB geladen".to_string(), "Schreibe …".to_string()];
+        let nets = vec![Net { ssid: "FRITZ!Box WLAN 7170".into(), signal: 72, secure: true }, Net { ssid: "PP-DSL".into(), signal: 55, secure: true }, Net { ssid: "Gast".into(), signal: 30, secure: false }];
+        let mut pages: Vec<(&str, Menu)> = Vec::new();
+        let mut m = Menu::new(Instant::now());
+        m.msg = "Raum ist jetzt „simon“".into();
+        pages.push(("main", m.clone()));
+        m.msg.clear();
+        m.page = Page::Wifi; m.nets = Some(nets);
+        pages.push(("wifi", m.clone()));
+        m.page = Page::Keyboard(Purpose::WifiPass("PP-DSL".into())); m.text = "Geheim12".into();
+        pages.push(("kbd", m.clone()));
+        m.symbols = true;
+        pages.push(("sym", m.clone()));
+        m.symbols = false; m.page = Page::Update; m.msg = "Flashe fw-v0.6.0 …".into();
+        pages.push(("update", m.clone()));
+        for (name, m) in pages {
+            let mut r = Renderer::new(800, 480);
+            draw(&mut r, &m, &Info { lines: &lines, job: &job, ssid: "FRITZ!Box WLAN 7170" });
+            let mut out = format!("P6 800 480 255\n").into_bytes();
+            for p in &r.buf { out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        }
+    }
+}
