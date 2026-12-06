@@ -257,9 +257,15 @@ async fn announce(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<Announ
         return err(StatusCode::CONFLICT, "Kein Board verbunden");
     }
     if r.state_name() != "idle" {
-        return err(StatusCode::CONFLICT, "Das Board ist gerade belegt oder stumm");
+        return err(
+            StatusCode::CONFLICT,
+            "Das Board ist gerade belegt oder stumm",
+        );
     }
-    r.log(format!("Meldung von IDA: {}", text.chars().take(60).collect::<String>()));
+    r.log(format!(
+        "Meldung von IDA: {}",
+        text.chars().take(60).collect::<String>()
+    ));
     let _ = r.cmd.send(Cmd::Start {
         source: "Meldung".into(),
         announce: Some(text),

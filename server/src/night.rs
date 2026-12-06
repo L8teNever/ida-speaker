@@ -105,7 +105,13 @@ mod tests {
 
     #[test]
     fn nachtfenster_ueber_mitternacht() {
-        let s = Settings { night_led: true, night_from: 22, night_to: 7, night_level: 12, ..Settings::default() };
+        let s = Settings {
+            night_led: true,
+            night_from: 22,
+            night_to: 7,
+            night_level: 12,
+            ..Settings::default()
+        };
         assert_eq!(level_at(&s, 23), 12);
         assert_eq!(level_at(&s, 3), 12);
         assert_eq!(level_at(&s, 7), 100);
@@ -115,7 +121,10 @@ mod tests {
 
     #[test]
     fn aus_oder_gleiche_zeiten_heisst_normal() {
-        let mut s = Settings { night_led: false, ..Settings::default() };
+        let mut s = Settings {
+            night_led: false,
+            ..Settings::default()
+        };
         assert_eq!(level_at(&s, 2), 100);
         s.night_led = true;
         s.night_from = 5;

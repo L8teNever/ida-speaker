@@ -164,7 +164,11 @@ impl RoomCfg {
         self.device_key = self.device_key.trim().to_string();
         self.prompt = self.prompt.chars().take(4000).collect();
         self.volume = self.volume.min(100);
-        if !(self.lat.is_finite() && self.lon.is_finite() && self.lat.abs() <= 90.0 && self.lon.abs() <= 180.0) {
+        if !(self.lat.is_finite()
+            && self.lon.is_finite()
+            && self.lat.abs() <= 90.0
+            && self.lon.abs() <= 180.0)
+        {
             self.lat = 0.0;
             self.lon = 0.0;
         }
