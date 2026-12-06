@@ -33,6 +33,11 @@ pub struct Settings {
     /// Empfindlichkeit des Wake-Words am Board: 0 = Standard des Modells, 1–10 = immer empfindlicher (hört auch von weiter weg,
     /// löst aber leichter aus Versehen aus).
     pub wake_level: u32,
+    /// Nachtmodus: LED-Ring zwischen `night_from` und `night_to` (volle Stunde, Europe/Berlin) auf `night_level` Prozent dimmen.
+    pub night_led: bool,
+    pub night_from: u32,
+    pub night_to: u32,
+    pub night_level: u32,
 }
 
 impl Default for Settings {
@@ -46,6 +51,10 @@ impl Default for Settings {
             speech_rms: 600,
             tones: true,
             wake_level: 0,
+            night_led: true,
+            night_from: 22,
+            night_to: 7,
+            night_level: 10,
         }
     }
 }
@@ -83,6 +92,9 @@ impl Settings {
         self.max_minutes = self.max_minutes.clamp(1, 120);
         self.speech_rms = self.speech_rms.clamp(50, 20000);
         self.wake_level = self.wake_level.min(10);
+        self.night_from = self.night_from.min(23);
+        self.night_to = self.night_to.min(23);
+        self.night_level = self.night_level.clamp(1, 100);
     }
 }
 
@@ -102,6 +114,11 @@ pub struct RoomCfg {
     pub prompt: String,
     /// Lautstärke am Board in Prozent.
     pub volume: u32,
+    /// Wo der Lautsprecher steht (Breite/Länge); beide 0 = unbekannt. Nur damit meldet sich IDA hier von sich aus,
+    /// und nur, wenn das Handy des Nutzers im Umkreis `radius_m` ist.
+    pub lat: f64,
+    pub lon: f64,
+    pub radius_m: u32,
 }
 
 impl Default for RoomCfg {
@@ -113,6 +130,9 @@ impl Default for RoomCfg {
             device_key: String::new(),
             prompt: String::new(),
             volume: 70,
+            lat: 0.0,
+            lon: 0.0,
+            radius_m: 150,
         }
     }
 }
@@ -144,6 +164,11 @@ impl RoomCfg {
         self.device_key = self.device_key.trim().to_string();
         self.prompt = self.prompt.chars().take(4000).collect();
         self.volume = self.volume.min(100);
+        if !(self.lat.is_finite() && self.lon.is_finite() && self.lat.abs() <= 90.0 && self.lon.abs() <= 180.0) {
+            self.lat = 0.0;
+            self.lon = 0.0;
+        }
+        self.radius_m = self.radius_m.clamp(20, 5000);
     }
 }
 

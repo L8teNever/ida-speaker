@@ -16,7 +16,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub enum Cmd {
     /// Gespräch starten (Wake-Word vom Board oder Knopf auf der Website).
-    Start { source: String },
+    Start {
+        source: String,
+        /// Meldung von IDA: sie spricht von sich aus (kein Wake-Word); das Gespräch bleibt danach für eine Antwort offen.
+        announce: Option<String>,
+    },
     /// Laufendes Gespräch beenden.
     Stop,
     /// Raum wurde gelöscht.
@@ -41,7 +45,7 @@ fn http() -> reqwest::Client {
 }
 
 /// Was beim Ticket mitgeht: Anweisungen, Smart Home und die laufenden Timer dieses Raums.
-pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
+pub fn ticket_body(s: &Settings, room: &Room, announce: Option<&str>) -> serde_json::Value {
     let prompt = [s.prompt.trim(), room.cfg().prompt.trim()]
         .into_iter()
         .filter(|p| !p.is_empty())
@@ -62,7 +66,9 @@ pub fn ticket_body(s: &Settings, room: &Room) -> serde_json::Value {
     serde_json::json!({
         "prompt": prompt,
         "smart_home": s.smart_home,
-        "oneshot": true,
+        // Meldung: kein Ein-Befehl-Modus, IDA beginnt mit dem Text und hört danach auf eine Antwort
+        "oneshot": announce.is_none(),
+        "announce": announce.unwrap_or(""),
         "spotify": room.spotify_name(),
         "timers": timers,
         "volume": room.cfg().volume,
@@ -93,10 +99,10 @@ pub fn device_request(
 }
 
 /// Holt ein Ticket (gilt eine Minute).
-pub async fn ticket(s: &Settings, room: &Room) -> anyhow::Result<Ticket> {
+pub async fn ticket(s: &Settings, room: &Room, announce: Option<&str>) -> anyhow::Result<Ticket> {
     let cfg = room.cfg();
     let res = device_request(s, room, "ticket")?
-        .json(&ticket_body(s, room))
+        .json(&ticket_body(s, room, announce))
         .send()
         .await
         .map_err(|e| anyhow::anyhow!("IDA nicht erreichbar: {e}"))?;
@@ -245,8 +251,8 @@ pub fn rms_bytes(b: &[u8]) -> u32 {
 /// Nimmt Befehle (Wake-Word, Knopf) entgegen und führt pro Raum immer höchstens ein Gespräch.
 pub async fn run(hub: Arc<Hub>, room: Arc<Room>, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
     while let Some(cmd) = cmds.recv().await {
-        let source = match cmd {
-            Cmd::Start { source } => source,
+        let (source, announce) = match cmd {
+            Cmd::Start { source, announce } => (source, announce),
             Cmd::Stop => {
                 timers::stop_ring(&room);
                 continue;
@@ -264,7 +270,7 @@ pub async fn run(hub: Arc<Hub>, room: Arc<Room>, mut cmds: mpsc::UnboundedReceiv
             room.log(format!("Gespräch ({source}): kein Board verbunden"));
             continue;
         }
-        let result = match talk(&hub, &room, &mut cmds).await {
+        let result = match talk(&hub, &room, &mut cmds, announce.as_deref()).await {
             Ok(r) => r,
             Err(e) => {
                 room.log(format!("Gespräch: {e:#}"));
@@ -302,6 +308,7 @@ async fn talk(
     hub: &Arc<Hub>,
     room: &Arc<Room>,
     cmds: &mut mpsc::UnboundedReceiver<Cmd>,
+    announce: Option<&str>,
 ) -> anyhow::Result<String> {
     let s = hub.settings();
     room.set_call_phase(CallPhase::Connecting);
@@ -311,7 +318,7 @@ async fn talk(
     // Mikrofon schon beim Verbinden mitschneiden (bis 16 s): beim Wake-Word zählt jedes Wort
     let (mic_tx, mut mic_rx) = mpsc::channel::<Vec<u8>>(800);
     room.set_mic(Some(mic_tx));
-    let t = ticket(&s, room).await?;
+    let t = ticket(&s, room, announce).await?;
     if t.busy {
         anyhow::bail!(
             "{} ist gerade in zwei Gesprächen",

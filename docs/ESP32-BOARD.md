@@ -49,7 +49,7 @@ es aus, antwortet kurz und legt auf. Für die nächste Frage braucht es wieder d
 Vom Board (Text/JSON):
 - `hello` { id, name?, version?, wake?, token? }: immer die erste Nachricht. `id` ist die MAC o. Ä.; `name` wird zum Raumnamen, wenn der Raum neu ist; `wake` ist das Wake-Word des Boards (nur zur Info); `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft.
 - `wake`: Wake-Word erkannt.
-- `button` { action }: `mute`, `unmute`, `stop`, `volume_up`, `volume_down`.
+- `button` { action }: `mute`, `unmute`, `stop`, `stopword` („Stella stopp“ erkannt: wie `stop`, hält zusätzlich Spotify an), `volume_up`, `volume_down`.
 - `stats` { format, rms[], peak[], out_rms, wakes, streaming, rssi, uptime_s, reset }: alle 5 s die Pegel der Mikrofon-Kanäle (roh und gefiltert), WLAN-Stärke, Laufzeit und Reset-Grund (`esp_reset_reason`), nur zur Fehlersuche. Der Server zeigt die letzte Meldung in `/api/state` unter `stats`.
 
 Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, 20-ms-Blöcke.
@@ -57,9 +57,10 @@ Das Board streamt, solange der Zustand `connecting`, `listening` oder `talking` 
 von der Website gestartet wurde, nicht nur nach eigenem `wake`).
 
 Zum Board (Text/JSON):
-- `welcome` { room, volume, muted, wake_level }
+- `welcome` { room, volume, muted, wake_level, led_level }
 - `state` { idle | muted | connecting | listening | talking | ringing }: für die LEDs, nur bei Änderung.
   `ringing` = Wecker/Timer klingelt: Wake-Word bleibt an (das Wort beendet das Klingeln), Mikrofon zu. Unbekannte Zustände behandelt das Board wie `idle`.
+- `led` { level }: Helligkeit des LED-Rings in Prozent. Nachtmodus (Einstellungen `night_led`, `night_from`, `night_to` in vollen Stunden Europe/Berlin, `night_level`; Standard 22–7 Uhr, 10 %): der Server schickt den Wert beim Wechsel, das Board hat keine Uhr. Ältere Firmware ignoriert die Nachricht.
 - `timer` { left, total }: nächster Timer des Raums (Wecker nicht) in Sekunden, nach `welcome` und bei jeder Änderung.
   Der Ring zählt damit selbst herunter (voll → leer). `left` 0 = kein Timer. Ältere Firmware ignoriert die Nachricht.
 - `speech` { on }: ab dem Wake-Word spricht gerade jemand (hält das Gespräch offen). Als Sprechen zählt das Dreifache des Grundrauschens (aus `stats`), höchstens `speech_rms`. Das Board leuchtet dabei blau, sonst ist der Ring aus.
@@ -69,6 +70,20 @@ Zum Board (Text/JSON):
 
 Zum Board (Binär): Wiedergabe-PCM (Stimme, Signaltöne, Klingeln), 16 kHz, mono, 16 Bit, little endian,
 im Echtzeit-Takt in 20-ms-Blöcken (640 Bytes). Das Board spielt mit etwa 150–250 ms Puffer.
+
+## IDA meldet sich von sich aus
+
+IDA kann über den Lautsprecher etwas sagen, ohne dass jemand das Wake-Word sagt (Tool `lautsprecher_melden` in IDA, `POST /api/rooms/{id}/announce` { text }).
+Das Board bekommt dazu nichts Neues: Der Server startet ein Gespräch wie bei der Taste, schickt im Ticket `announce` (und `oneshot: false`),
+IDA sagt den Anlass in ein, zwei Sätzen und hört danach auf eine Antwort; kommt nichts, legt die Stille-Regel auf.
+
+- **Standort pro Raum:** `lat`, `lon`, `radius_m` (Standard 150 m) in der Raum-Konfiguration (`PUT /api/rooms/{id}`), in IDA unter Einstellungen → Lautsprecher
+  mit dem Knopf „Standort des Handys übernehmen“. Ohne Standort meldet sich IDA in diesem Raum nie von sich aus.
+- **Nur wenn du da bist:** IDA fragt den Handy-Standort bei IDA Info (nicht älter als 15 Min, sonst weckt sie das Handy) und nimmt nur einen Raum, bei dem
+  das Handy im Umkreis ist (plus die Ungenauigkeit, höchstens 50 m). Bei mehreren Lautsprechern gewinnt der, bei dem das Handy ist; stehen mehrere am selben Ort
+  (GPS trennt keine Zimmer), der zuletzt benutzte. Ist das Handy nirgends in der Nähe, der Standort unbekannt oder der Raum belegt/stumm/getrennt, sagt sie nichts
+  und das Tool meldet den Grund (dann kann IDA eine Nachricht schicken).
+- Der Server lehnt die Meldung mit 409 ab, solange das Board nicht frei ist (Gespräch, Klingeln, Antwort, stumm, getrennt).
 
 ## Spotify
 

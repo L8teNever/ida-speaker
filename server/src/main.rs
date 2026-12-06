@@ -7,6 +7,7 @@ mod call;
 mod config;
 mod dsp;
 mod mixer;
+mod night;
 mod room;
 mod spotify;
 mod timers;
@@ -34,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
         hub.rooms().len()
     );
     tokio::spawn(timers::run(hub.clone()));
+    tokio::spawn(night::run(hub.clone()));
 
     let port: u16 = std::env::var("PORT")
         .ok()

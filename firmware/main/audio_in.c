@@ -9,6 +9,7 @@
 #include "esp_afe_sr_models.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
@@ -23,6 +24,7 @@ static const esp_afe_sr_iface_t *s_afe;
 static esp_afe_sr_data_t *s_data;
 static audio_wake_cb_t s_on_wake;
 static audio_pcm_cb_t s_on_pcm;
+static audio_stop_cb_t s_on_stop;
 static volatile bool s_streaming;
 static volatile bool s_wake_enabled = true;
 
@@ -36,6 +38,7 @@ static double s_out_sq;
 static uint32_t s_out_n;
 static uint32_t s_wakes;
 static uint32_t s_own_wakes; // davon mit dem eigenen Wort
+static uint32_t s_stop_words; // „Stella stopp“ erkannt (und befolgt)
 static int s_nch;
 
 static void feed_task(void *arg)
@@ -82,6 +85,8 @@ static void feed_task(void *arg)
 #define NOISE_OFF_RMS 200.0f
 #define NOISE_CLIP_RMS 1500.0f
 #define NOISE_ALPHA 0.02f // ca. 1,5 s Mittelung bei 32-ms-Blöcken
+// Stopp-Wort gilt noch so lange nach dem letzten Ton: die Pausen zwischen Wecker-Pieptönen und zwischen zwei Sätzen
+#define STOP_HOLD_US (3 * 1000 * 1000)
 
 static void fetch_task(void *arg)
 {
@@ -89,6 +94,7 @@ static void fetch_task(void *arg)
     bool music = false;
     bool noisy = false;
     float noise_ema = 0;
+    int64_t stop_until = 0;
     for (;;) {
         afe_fetch_result_t *res = s_afe->fetch(s_data);
         if (!res || res->ret_value == ESP_FAIL) {
@@ -146,12 +152,29 @@ static void fetch_task(void *arg)
             s_out_n += n;
             taskEXIT_CRITICAL(&s_stats_lock);
         }
+        // Eigene Modelle immer füttern (kostet wenig): so sind sie sofort bereit, wenn etwas zu spielen anfängt
+        int hits = own_wake_feed(res->data, res->data_size / sizeof(int16_t));
+        int64_t now = esp_timer_get_time();
+        if (s_streaming || playing) {
+            stop_until = now + STOP_HOLD_US;
+        }
+        // „Stella stopp“ nur, solange etwas läuft (Gespräch, Antwort, Musik, Wecker) – und vor dem Weckwort, sonst
+        // würde das „Stella“ darin gleich ein neues Gespräch starten
+        if ((hits & OWN_HIT_STOP) && s_wake_enabled && now < stop_until) {
+            ESP_LOGI(TAG, "Stopp-Wort erkannt");
+            s_stop_words++;
+            own_wake_reset();
+            if (s_on_stop) {
+                s_on_stop();
+            }
+            continue;
+        }
         if (s_streaming) {
             if (s_on_pcm) {
                 s_on_pcm(res->data, res->data_size / sizeof(int16_t));
             }
         } else if (!paused) {
-            bool own = own_wake_detect(res->data, res->data_size / sizeof(int16_t));
+            bool own = hits & OWN_HIT_WAKE;
             if (!wake_detect(res) && !own) {
                 continue;
             }
@@ -202,6 +225,11 @@ bool audio_in_start(audio_wake_cb_t on_wake, audio_pcm_cb_t on_pcm)
     return true;
 }
 
+void audio_in_set_stop_cb(audio_stop_cb_t on_stop)
+{
+    s_on_stop = on_stop;
+}
+
 void audio_in_set_streaming(bool on)
 {
     s_streaming = on;
@@ -248,8 +276,9 @@ void audio_in_stats_json(char *out, size_t len)
     }
     if (o < (int)len) {
         snprintf(out + o, len - o,
-                 "],\"out_rms\":%d,\"streaming\":%s,\"own_wakes\":%lu,\"own_peak\":%d,\"own_us\":%d}",
+                 "],\"out_rms\":%d,\"streaming\":%s,\"own_wakes\":%lu,\"own_peak\":%d,\"own_us\":%d,"
+                 "\"stop_words\":%lu,\"stop_peak\":%d}",
                  on ? (int)sqrt(osq / on) : 0, s_streaming ? "true" : "false", (unsigned long)s_own_wakes,
-                 own_wake_peak(), own_wake_max_us());
+                 own_wake_peak(), own_wake_max_us(), (unsigned long)s_stop_words, stop_word_peak());
     }
 }

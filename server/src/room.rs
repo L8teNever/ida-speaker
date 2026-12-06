@@ -242,10 +242,12 @@ impl Hub {
         next.clean();
         next.save(&self.dir)?;
         let wake_level = next.wake_level;
+        let led_level = crate::night::level_now(&next);
         *self.settings.lock().unwrap() = next;
         // Wake-Word-Empfindlichkeit wirkt sofort an allen verbundenen Boards
         for room in self.rooms() {
             room.send_json(serde_json::json!({ "type": "wake", "level": wake_level }));
+            room.send_json(serde_json::json!({ "type": "led", "level": led_level }));
         }
         Ok(())
     }

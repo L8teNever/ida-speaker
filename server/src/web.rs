@@ -33,6 +33,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/settings", put(put_settings))
         .route("/api/rooms/{id}", put(put_room).delete(delete_room))
         .route("/api/rooms/{id}/start", post(start))
+        .route("/api/rooms/{id}/announce", post(announce))
         .route("/api/rooms/{id}/stop", post(stop))
         .route("/api/rooms/{id}/mute", post(mute))
         .route("/api/rooms/{id}/timers/{tid}", delete(delete_timer))
@@ -54,6 +55,9 @@ fn room_json(r: &Room) -> Value {
         "device_key_set": !cfg.device_key.is_empty(),
         "prompt": cfg.prompt,
         "volume": cfg.volume,
+        "lat": cfg.lat,
+        "lon": cfg.lon,
+        "radius_m": cfg.radius_m,
         "connected": r.connected(),
         "state": r.state_name(),
         "muted": r.muted.load(Ordering::Relaxed),
@@ -84,6 +88,10 @@ async fn state(State(hub): Hubs) -> Json<Value> {
             "max_minutes": s.max_minutes,
             "speech_rms": s.speech_rms,
             "wake_level": s.wake_level,
+            "night_led": s.night_led,
+            "night_from": s.night_from,
+            "night_to": s.night_to,
+            "night_level": s.night_level,
             "tones": s.tones,
         },
         "rooms": hub.rooms().iter().map(|r| room_json(r)).collect::<Vec<_>>(),
@@ -105,6 +113,10 @@ struct SettingsIn {
     speech_rms: Option<u32>,
     tones: Option<bool>,
     wake_level: Option<u32>,
+    night_led: Option<bool>,
+    night_from: Option<u32>,
+    night_to: Option<u32>,
+    night_level: Option<u32>,
 }
 
 async fn put_settings(State(hub): Hubs, Json(i): Json<SettingsIn>) -> Response {
@@ -130,6 +142,10 @@ async fn put_settings(State(hub): Hubs, Json(i): Json<SettingsIn>) -> Response {
     s.speech_rms = i.speech_rms.unwrap_or(s.speech_rms);
     s.tones = i.tones.unwrap_or(s.tones);
     s.wake_level = i.wake_level.unwrap_or(s.wake_level);
+    s.night_led = i.night_led.unwrap_or(s.night_led);
+    s.night_from = i.night_from.unwrap_or(s.night_from);
+    s.night_to = i.night_to.unwrap_or(s.night_to);
+    s.night_level = i.night_level.unwrap_or(s.night_level);
     match hub.save_settings(s) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(
@@ -148,6 +164,9 @@ struct RoomIn {
     clear_device_key: bool,
     prompt: Option<String>,
     volume: Option<u32>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    radius_m: Option<u32>,
 }
 
 async fn put_room(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<RoomIn>) -> Response {
@@ -173,6 +192,15 @@ async fn put_room(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<RoomIn
         }
         if let Some(v) = i.volume {
             c.volume = v;
+        }
+        if let Some(v) = i.lat {
+            c.lat = v;
+        }
+        if let Some(v) = i.lon {
+            c.lon = v;
+        }
+        if let Some(v) = i.radius_m {
+            c.radius_m = v;
         }
         c.clean();
         c.volume != before
@@ -205,6 +233,36 @@ async fn start(State(hub): Hubs, Path(id): Path<String>) -> Response {
     }
     let _ = r.cmd.send(Cmd::Start {
         source: "Website".into(),
+        announce: None,
+    });
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct AnnounceIn {
+    text: String,
+}
+
+/// IDA meldet sich von sich aus: nur wenn das Board frei ist (kein Gespräch, kein Klingeln, nicht stumm).
+/// Ob der Nutzer überhaupt in der Nähe ist, prüft IDA vorher (Handy-Standort gegen Ort und Umkreis des Raums).
+async fn announce(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<AnnounceIn>) -> Response {
+    let Some(r) = hub.room(&id) else {
+        return not_found();
+    };
+    let text: String = i.text.trim().chars().take(800).collect();
+    if text.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "Kein Text");
+    }
+    if !r.connected() {
+        return err(StatusCode::CONFLICT, "Kein Board verbunden");
+    }
+    if r.state_name() != "idle" {
+        return err(StatusCode::CONFLICT, "Das Board ist gerade belegt oder stumm");
+    }
+    r.log(format!("Meldung von IDA: {}", text.chars().take(60).collect::<String>()));
+    let _ = r.cmd.send(Cmd::Start {
+        source: "Meldung".into(),
+        announce: Some(text),
     });
     Json(json!({ "ok": true })).into_response()
 }

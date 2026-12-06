@@ -12,8 +12,14 @@
 extern "C" {
 #endif
 
-// Modell laden. false = kein Modell eingebaut oder es passt nicht.
+// Modelle laden (Weckwort models/stella.tflite, Stopp-Wort models/stella-stop.tflite). false = keins eingebaut oder passt.
 bool own_wake_init(void);
+
+#define OWN_HIT_WAKE 1
+#define OWN_HIT_STOP 2
+
+// Beide Modelle mit denselben Merkmalen füttern (16 kHz mono). Ergebnis: OWN_HIT_WAKE | OWN_HIT_STOP. Nur aus einem Task.
+int own_wake_feed(const int16_t *pcm, size_t samples);
 
 // 16 kHz mono, beliebig lange Stücke. true = Wort erkannt. Nur aus einem Task aufrufen.
 bool own_wake_detect(const int16_t *pcm, size_t samples);
@@ -27,8 +33,14 @@ void own_wake_set_level(int level);
 // Höchster Wert in % (über das Fenster gemittelt) seit dem letzten Aufruf, -1 = kein Modell
 int own_wake_peak(void);
 
-// Rechenzeit pro Durchlauf in µs (alle 30 ms einer), Höchstwert seit dem letzten Aufruf
+// Rechenzeit pro Durchlauf in µs (alle 30 ms einer, beide Modelle zusammen), Höchstwert seit dem letzten Aufruf
 int own_wake_max_us(void);
+
+// Stopp-Wort „Stella stopp / Stopp Stella / Stella aus“: eingebaut und geladen?
+bool stop_word_available(void);
+void stop_word_reset(void);
+// Höchster Wert in % seit dem letzten Aufruf, -1 = kein Modell
+int stop_word_peak(void);
 
 #ifdef __cplusplus
 }

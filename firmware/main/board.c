@@ -238,10 +238,23 @@ uint32_t board_buttons(void)
     return pressed;
 }
 
+static int s_led_pct = 100; // Nachtmodus: Helligkeit in Prozent, vom Server
+
+static uint8_t dim(uint8_t v)
+{
+    uint8_t d = (uint8_t)(v * s_led_pct / 100);
+    return (v > 0 && d == 0) ? 1 : d; // gedimmt, aber nicht ganz aus
+}
+
+void board_led_dim(int percent)
+{
+    s_led_pct = percent < 1 ? 1 : (percent > 100 ? 100 : percent);
+}
+
 void board_led_set(int index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (s_led && index >= 0 && index < BOARD_LED_COUNT) {
-        led_strip_set_pixel(s_led, index, r, g, b);
+        led_strip_set_pixel(s_led, index, dim(r), dim(g), dim(b));
     }
 }
 

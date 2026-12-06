@@ -87,6 +87,16 @@ static void on_wake(void)
     start_talking();
 }
 
+// „Stella stopp“: bricht ab, was gerade läuft – Antwort, Gespräch, Musik, Wecker (der Server pausiert auch Spotify)
+static void on_stop_word(void)
+{
+    s_local_wake_until = 0;
+    player_flush();
+    if (link_connected()) {
+        send_button("stopword");
+    }
+}
+
 // Mikrofon in 20-ms-Blöcken (320 Samples) zum Server, wie im Protokoll beschrieben (die AFE liefert 32-ms-Blöcke)
 static void voice_measure(const int16_t *pcm, size_t samples)
 {
@@ -178,6 +188,10 @@ static void on_text(const char *json, size_t len)
         if (cJSON_IsNumber(wl)) {
             wake_set_level(wl->valueint);
         }
+        cJSON *ll = cJSON_GetObjectItem(m, "led_level");
+        if (cJSON_IsNumber(ll)) {
+            board_led_dim(ll->valueint);
+        }
         const char *room = cJSON_GetStringValue(cJSON_GetObjectItem(m, "room"));
         ESP_LOGI(TAG, "Raum: %s", room ? room : "?");
     } else if (strcmp(type, "state") == 0) {
@@ -219,6 +233,11 @@ static void on_text(const char *json, size_t len)
         cJSON *wl = cJSON_GetObjectItem(m, "level");
         if (cJSON_IsNumber(wl)) {
             wake_set_level(wl->valueint);
+        }
+    } else if (strcmp(type, "led") == 0) {
+        cJSON *ll = cJSON_GetObjectItem(m, "level");
+        if (cJSON_IsNumber(ll)) {
+            board_led_dim(ll->valueint); // Nachtmodus: Ring dunkler
         }
     } else if (strcmp(type, "timer") == 0) {
         // Restzeit vom Server (er hat die Uhr); der Ring zählt ab hier selbst herunter
@@ -529,6 +548,7 @@ void app_main(void)
     }
 
     player_start();
+    audio_in_set_stop_cb(on_stop_word);
     if (!audio_in_start(on_wake, on_mic)) {
         ESP_LOGE(TAG, "Mikrofon-Kette fehlt, nur Tasten");
     }
@@ -574,8 +594,8 @@ void app_main(void)
         }
         leds_update();
         if (tick % 250 == 0 && link_connected()) { // alle 5 s: Pegel, WLAN und Laufzeit an den Server (Fehlersuche)
-            char stats[384];
-            audio_in_stats_json(stats, 256);
+            char stats[448];
+            audio_in_stats_json(stats, 320);
             // Laufzeit und Reset-Grund zeigen, ob das Board neu gestartet ist oder nur die Verbindung weg war
             size_t n = strlen(stats) - 1; // schließende Klammer ersetzen
             snprintf(stats + n, sizeof(stats) - n, ",\"rssi\":%d,\"uptime_s\":%lld,\"reset\":%d}", net_rssi(),

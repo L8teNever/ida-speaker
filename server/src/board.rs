@@ -4,7 +4,7 @@
 //! - `{"type":"hello","id":"aa:bb:cc:dd:ee:ff","name":"Küche","version":"0.1","token":"…"}` – immer als Erstes.
 //!   `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft (für den Betrieb übers Internet).
 //! - `{"type":"wake"}` – Wake-Word erkannt, danach Mikrofon-Audio schicken
-//! - `{"type":"button","action":"mute"|"unmute"|"stop"|"volume_up"|"volume_down"}`
+//! - `{"type":"button","action":"mute"|"unmute"|"stop"|"stopword"|"volume_up"|"volume_down"}` (stopword = „Stella stopp“, hält auch Spotify an)
 //! - `{"type":"stats","format":"RMNM","rms":[…],"peak":[…],"out_rms":…,"wakes":…}` – Pegel alle 5 s (Fehlersuche)
 //!
 //! Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, am besten 20-ms-Blöcke.
@@ -18,6 +18,7 @@
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
 //! - `{"type":"volume","value":70}`
 //! - `{"type":"wake","level":0..10}` (Wake-Word-Empfindlichkeit, 0 = Standard; auch in `welcome` als `wake_level`)
+//! - `{"type":"led","level":10}` (Helligkeit des LED-Rings in Prozent; nachts gedimmt, siehe `night.rs`; auch in `welcome` als `led_level`)
 //! - `{"type":"timer","left":290,"total":300}` – nächster Timer des Raums (Wecker nicht) in Sekunden; der Ring zählt
 //!   damit selbst herunter. `left` 0 = kein Timer. Kommt nach `welcome` und bei jeder Änderung (gestellt, gelöscht, fällig).
 //!
@@ -70,12 +71,14 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
     let serial = room.attach(tx);
     room.log(format!("Board verbunden{}", version_note(&version)));
     room.info.lock().unwrap().firmware = version;
+    let cfg = hub.settings(); // eine Kopie: das Schloss nicht mehrfach in einem Ausdruck nehmen
     let welcome = serde_json::json!({
         "type": "welcome",
         "room": room.name(),
         "volume": room.cfg().volume,
         "muted": room.muted.load(Ordering::Relaxed),
-        "wake_level": hub.settings.lock().unwrap().wake_level,
+        "wake_level": cfg.wake_level,
+        "led_level": crate::night::level_now(&cfg),
     });
     if socket
         .send(Message::text(welcome.to_string()))
@@ -168,6 +171,7 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             }
             let _ = room.cmd.send(Cmd::Start {
                 source: "Wake-Word".into(),
+                announce: None,
             });
         }
         // Pegel der Mikrofon-Kanäle (alle paar Sekunden), nur zur Fehlersuche: in /api/state zu sehen
@@ -190,6 +194,18 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             }
             "stop" => {
                 let _ = room.cmd.send(Cmd::Stop);
+            }
+            // „Stella stopp“: wie die Taste, und läuft Spotify, wird es auch angehalten
+            "stopword" => {
+                room.log("Stopp-Wort");
+                let _ = room.cmd.send(Cmd::Stop);
+                let playing = {
+                    let sp = room.spotify.lock().unwrap();
+                    sp.running && sp.playing
+                };
+                if playing {
+                    room.music(crate::spotify::Ctrl::Pause);
+                }
             }
             "volume_up" => change_volume(hub, room, 10),
             "volume_down" => change_volume(hub, room, -10),
