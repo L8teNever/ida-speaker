@@ -339,7 +339,7 @@ impl Renderer {
         }
     }
 
-    fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
+    pub(crate) fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
         self.fill_rrect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, color);
     }
 
@@ -490,6 +490,85 @@ impl Renderer {
             self.fill_tri([(cx - 9.0, by - 15.0), (cx - 9.0, by + 15.0), (cx + 15.0, by)], 0x000000);
         }
         true
+    }
+
+    /// Timer-Seite: oben „Timer“ und die Uhrzeit, groß die Restzeit, darunter ein Balken, der kürzer wird.
+    /// `left`/`total` in Sekunden. Liefert true bei Änderung.
+    pub fn set_timer(&mut self, left: u32, total: u32, clock: &str) -> bool {
+        let key = format!("timer|{left}|{total}|{clock}");
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let m = GLOW + 24.0;
+        self.text(&format!("Timer · {clock}"), 26.0, w / 2.0, m + 18.0, 0x8a8a8a, 1, w - 2.0 * m);
+        let s = if left >= 3600 { format!("{}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60) } else { format!("{:02}:{:02}", left / 60, left % 60) };
+        let avail = w - 2.0 * m;
+        let mut px = h * 0.42;
+        let width = Self::text_width(&self.font, &s, px, true);
+        if width > avail {
+            px *= avail / width;
+        }
+        let digit_h = self.font.metrics('0', px).height as f32;
+        let base = h / 2.0 + digit_h / 2.0 + 4.0;
+        self.draw_text(&s, px, w / 2.0, base, 255, true, true);
+        // Balken: so viel ist noch übrig
+        let (bw, by) = (avail * 0.7, base + 36.0);
+        let bx = (w - bw) / 2.0;
+        let frac = if total > 0 { (left as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+        self.fill_rrect(bx, by, bw, 8.0, 4.0, 0x2a2a2a);
+        if frac > 0.0 {
+            self.fill_rrect(bx, by, (bw * frac).max(8.0), 8.0, 4.0, 0x00e5e5);
+        }
+        true
+    }
+
+    /// Seiten nebeneinander ins Bild setzen: `pos` = welche Seite (0 = erste; 0.5 = halb zwischen erster und zweiter).
+    /// Kopiert nur die Mittelfläche (innerhalb des Leuchtbands) und löscht vorher alles, also auch Reste vom Menü.
+    /// Leuchtband (`glow`) und Punkte (`dots`) kommen danach.
+    pub fn compose(&mut self, pages: &[&Renderer], pos: f32) {
+        self.buf.fill(0);
+        self.from_menu = false;
+        self.key = "pages".into();
+        let (w, h) = (self.w, self.h);
+        let m = GLOW as usize + 6;
+        for (i, p) in pages.iter().enumerate() {
+            if p.w != w || p.h != h {
+                continue;
+            }
+            // Seite i beginnt um `shift` Pixel versetzt (nach rechts positiv)
+            let shift = ((i as f32 - pos) * w as f32).round() as i64;
+            let lo = (m as i64).max(m as i64 + shift);
+            let hi = ((w - m) as i64).min((w - m) as i64 + shift);
+            if lo >= hi {
+                continue;
+            }
+            let (lo, hi) = (lo as usize, hi as usize);
+            let (slo, shi) = ((lo as i64 - shift) as usize, (hi as i64 - shift) as usize);
+            for y in m..h - m {
+                let row = y * w;
+                self.buf[row + lo..row + hi].copy_from_slice(&p.buf[row + slo..row + shi]);
+            }
+        }
+    }
+
+    /// Punkte unten in der Mitte (eine pro Seite): die aktuelle ist ein breiter weißer Strich, beim Wischen fließend.
+    pub fn dots(&mut self, n: usize, pos: f32) {
+        if n < 2 {
+            return;
+        }
+        let (gap, r, y) = (22.0, 5.0, self.h as f32 - 34.0);
+        let widths: Vec<f32> = (0..n).map(|i| 2.0 * r + 14.0 * (1.0 - (i as f32 - pos).abs()).max(0.0)).collect();
+        let total: f32 = widths.iter().sum::<f32>() + gap * (n - 1) as f32;
+        let mut x = (self.w as f32 - total) / 2.0;
+        for (i, dw) in widths.iter().enumerate() {
+            let k = (1.0 - (i as f32 - pos).abs()).max(0.0);
+            let g = (0x60 as f32 + (0xff - 0x60) as f32 * k) as u32;
+            self.fill_rrect(x, y - r, *dw, 2.0 * r, r, g << 16 | g << 8 | g);
+            x += dw + gap;
+        }
     }
 
     /// Leuchtband für diesen Zeitpunkt (ms) zeichnen. `level` = Helligkeit 0..100 (Nachtmodus), `timer` = (Rest, gesamt) in s.
@@ -800,6 +879,46 @@ mod tests {
         assert!(((p >> 16) as i32 - 200).abs() < 8 && ((p >> 8 & 0xff) as i32 - 40).abs() < 8, "Farbe stimmt: {p:06x}");
         let g = decode_cover("x", include_bytes!("../tests-data/gray.jpg"), 320).unwrap();
         assert_eq!(g.w, 300);
+    }
+
+    /// Seiten nebeneinander: ruhig, halb gewischt, mit Punkten; Mittelfläche verschiebt sich, Rand bleibt frei
+    #[test]
+    fn seiten_und_punkte() {
+        let (w, h) = (800, 480);
+        let mut clock = Renderer::new(w, h);
+        clock.set_clock("14:07", "Kein Netzwerk · WLAN einrichten", 255);
+        let mut timer = Renderer::new(w, h);
+        assert!(timer.set_timer(754, 900, "14:07"));
+        assert!(!timer.set_timer(754, 900, "14:07"));
+        assert!(timer.set_timer(3725, 7200, "14:07"), "über eine Stunde: h:mm:ss");
+        let mut media = Renderer::new(w, h);
+        media.set_media(&MediaView { track: "Lied", artist: "Jemand", playing: true, position_ms: 1000, duration_ms: 9000, cover: None, clock: "14:07" });
+        let mut out = Renderer::new(w, h);
+        out.buf.fill(0x123456); // Reste (z. B. vom Menü) müssen weg
+        for (name, pos) in [("0", 0.0), ("0.5", 0.5), ("1", 1.0), ("1.7", 1.7), ("2", 2.0)] {
+            out.compose(&[&clock, &timer, &media], pos);
+            out.glow(Mode::Idle, 0, 100, Some((754, 900)));
+            out.dots(3, pos);
+            if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                dump(&out, &format!("{dir}/seiten-{name}.ppm"));
+            }
+        }
+        assert!(!out.buf.contains(&0x123456), "nichts vom alten Bild übrig");
+        // ruhig auf Seite 1: Mitte genau wie die Timer-Seite
+        out.compose(&[&clock, &timer, &media], 1.0);
+        let m = GLOW as usize + 6;
+        for y in (m..h - m).step_by(7) {
+            for x in (m..w - m).step_by(5) {
+                assert_eq!(out.buf[y * w + x], timer.buf[y * w + x]);
+            }
+        }
+        // halb gewischt: Uhr um eine halbe Breite nach links verschoben
+        out.compose(&[&clock, &timer, &media], 0.5);
+        for y in (m..h - m).step_by(7) {
+            for x in (w / 2 + m..w - m).step_by(5) {
+                assert_eq!(out.buf[y * w + x - w / 2], clock.buf[y * w + x]);
+            }
+        }
     }
 
     fn dump(r: &Renderer, path: &str) {

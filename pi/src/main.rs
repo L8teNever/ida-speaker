@@ -5,6 +5,7 @@
 mod board;
 mod gateway;
 mod menu;
+mod pages;
 mod screen;
 mod sys;
 mod touch;
@@ -62,6 +63,8 @@ struct Inner {
     menu: Option<menu::Menu>,
     /// letzter Status (wie auf der Verwaltungsseite), für das Menü
     status: Value,
+    /// Seiten am Display (Uhr, Timer, Spotify) und Wischen dazwischen
+    pager: pages::Pager,
 }
 
 /// Spotify im Raum, wie der Server es meldet
@@ -186,6 +189,7 @@ async fn load_cover(app: App, url: String) {
 /// `was_on` = Display leuchtete schon (sonst weckt der Tipp nur und drückt keinen Knopf).
 /// Links unten öffnet das Einstellungsmenü; ist es offen, gehen alle Tipps dorthin (Ergebnis: was zu tun ist).
 /// Rechts oben lauter, rechts unten leiser (Lautstärke des Raums, auf jedem Screen, wie die Tasten am Board).
+/// Die Spotify-Knöpfe gelten nur, wenn die Spotify-Seite ruhig steht (nicht beim Wischen).
 fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: bool) -> menu::Action {
     let now = Instant::now();
     let mut a = app.lock().unwrap();
@@ -195,6 +199,7 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     if !was_on {
         return menu::Action::None;
     }
+    a.pager.touched(now);
     let room = a.room.clone();
     if let Some(m) = a.menu.as_mut() {
         let act = m.tap(w, h, tap.x, tap.y, &room, now);
@@ -212,6 +217,9 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         let action = if dir > 0 { "volume_up" } else { "volume_down" };
         tracing::info!("Display: {action}");
         usb::send_up(&json!({"type": "button", "action": action}));
+        return menu::Action::None;
+    }
+    if !a.pager.resting_on(pages::PageId::Media, now) {
         return menu::Action::None;
     }
     let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else { return menu::Action::None };
@@ -455,11 +463,15 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         };
         screen::Fb::graphics_mode();
         let mut r = screen::Renderer::new(fb.w, fb.h);
+        // je Seite ein eigenes Bild, damit beim Wischen nichts neu gezeichnet werden muss
+        let mut page_clock = screen::Renderer::new(fb.w, fb.h);
+        let mut page_timer = screen::Renderer::new(fb.w, fb.h);
+        let mut page_media = screen::Renderer::new(fb.w, fb.h);
         let mut backlight = screen::Backlight::find();
         let (fw, fh) = (fb.w, fb.h);
         let (tap_tx, tap_rx) = std::sync::mpsc::channel();
-        touch::spawn(fw, fh, move |t| {
-            let _ = tap_tx.send(t);
+        touch::spawn(fw, fh, move |g| {
+            let _ = tap_tx.send(g);
         });
         let start = Instant::now();
         let mut was_animating = true;
@@ -470,11 +482,13 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             let t = start.elapsed().as_millis() as u64;
             let (hhmm, hour) = screen::local_hhmm();
             let night = is_night(hour);
-            // Antippen zuerst: es kann das Display wecken
-            while let Ok(tap) = tap_rx.try_recv() {
-                let act = on_tap(&app, tap, fw, fh, lit, night);
-                if act != menu::Action::None {
-                    rt.spawn(menu_action(app.clone(), act));
+            // Antippen und Wischen zuerst: es kann das Display wecken
+            while let Ok(g) = tap_rx.try_recv() {
+                if let Some(tap) = on_gesture(&app, g, fw, lit, now) {
+                    let act = on_tap(&app, tap, fw, fh, lit, night);
+                    if act != menu::Action::None {
+                        rt.spawn(menu_action(app.clone(), act));
+                    }
                 }
             }
             // Einstellungsmenü: füllt das ganze Display, schließt sich ohne Antippen nach 2 Minuten
@@ -508,6 +522,13 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let on = screen_on(night, ringing, a.touch_until, a.ai_until, now, unix_now());
                 (cur, a.hint.clone(), a.media.clone().filter(|m| media_shown(m, now)), a.cover.clone(), on)
             };
+            let timer = timer_left(cur.as_ref(), now);
+            let list = pages::list(timer.is_some(), media.is_some());
+            let (pos, sliding) = {
+                let mut a = app.lock().unwrap();
+                a.pager.update(&list, fw, now);
+                (a.pager.pos(&list, fw, now), a.pager.moving(now))
+            };
             if !on {
                 if let Some(b) = backlight.as_mut() {
                     b.off();
@@ -522,17 +543,18 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             }
             lit = true;
             let mode = screen::Mode::parse(cur.as_ref().map(|c| c.mode.as_str()).unwrap_or("idle"));
-            let timer = cur.as_ref().and_then(|c| c.timer).and_then(|(end, total)| {
-                let left = end.saturating_duration_since(now).as_secs_f32().ceil() as u32;
-                (left > 0).then_some((left, total.max(left)))
-            });
             // Helligkeit: vom Server (über das Board), nachts gedimmt
             let level = cur.as_ref().and_then(|c| c.level).unwrap_or(if night { 10 } else { 100 });
             if let Some(b) = backlight.as_mut() {
                 b.set(if level <= 30 || night { 20 } else { 100 });
             }
-            dirty |= match &media {
-                Some(m) => r.set_media(&screen::MediaView {
+            // jede Seite in ihr eigenes Bild (nur bei Änderung), dann nebeneinander ins Display
+            dirty |= page_clock.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 });
+            if let Some((left, total)) = timer {
+                dirty |= page_timer.set_timer(left, total, &hhmm);
+            }
+            if let Some(m) = &media {
+                dirty |= page_media.set_media(&screen::MediaView {
                     track: &m.track,
                     artist: &m.artist,
                     playing: m.playing,
@@ -540,23 +562,68 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     duration_ms: m.duration_ms,
                     cover: cover.as_deref().filter(|c| c.url == m.cover),
                     clock: &hhmm,
-                }),
-                None => r.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 }),
-            };
-            let animating = mode != screen::Mode::Idle || timer.is_some();
-            if animating || was_animating {
-                r.glow(mode, t, level, timer);
-                dirty = true;
+                });
             }
-            was_animating = animating;
-            if dirty {
+            let animating = mode != screen::Mode::Idle || timer.is_some();
+            if dirty || sliding || animating || was_animating || r.key != "pages" {
+                let shown: Vec<&screen::Renderer> = list
+                    .iter()
+                    .map(|p| match p {
+                        pages::PageId::Clock => &page_clock,
+                        pages::PageId::Timer => &page_timer,
+                        pages::PageId::Media => &page_media,
+                    })
+                    .collect();
+                r.compose(&shown, pos);
+                r.glow(mode, t, level, timer);
+                r.dots(list.len(), pos);
                 fb.blit(&r.buf, r.w, r.h);
                 dirty = false;
             }
-            // schneller Takt bei Animation; sonst kurz genug, dass Antippen sofort wirkt
-            std::thread::sleep(Duration::from_millis(if animating { 33 } else { 100 }));
+            was_animating = animating || sliding;
+            // schneller Takt beim Wischen und bei Animation; sonst kurz genug, dass Antippen sofort wirkt
+            let pause = if sliding { 16 } else if animating { 33 } else { 100 };
+            std::thread::sleep(Duration::from_millis(pause));
         }
     });
+}
+
+/// Timer, wie ihn das Board meldet: (Rest, gesamt) in Sekunden
+fn timer_left(cur: Option<&Shown>, now: Instant) -> Option<(u32, u32)> {
+    cur.and_then(|c| c.timer).and_then(|(end, total)| {
+        let left = end.saturating_duration_since(now).as_secs_f32().ceil() as u32;
+        (left > 0).then_some((left, total.max(left)))
+    })
+}
+
+/// Wischen blättert zwischen den Seiten (nur bei leuchtendem Display und ohne Menü). Liefert das Antippen,
+/// das noch an `on_tap` geht: ein echtes Antippen, oder bei dunklem Display das Ende eines Wischens (weckt nur).
+fn on_gesture(app: &App, g: touch::Gesture, w: usize, lit: bool, now: Instant) -> Option<touch::Tap> {
+    let mut a = app.lock().unwrap();
+    let free = lit && a.menu.is_none();
+    let media = a.media.as_ref().is_some_and(|m| media_shown(m, now));
+    let timer = timer_left(shown(&a, now).as_ref(), now).is_some();
+    let list = pages::list(timer, media);
+    match g {
+        touch::Gesture::Tap(t) => Some(t),
+        touch::Gesture::Drag { dx } => {
+            if free {
+                a.pager.drag(&list, dx, w, now);
+            }
+            None
+        }
+        touch::Gesture::Release { dx, vx, at } => {
+            if free {
+                a.pager.release(&list, dx, vx, w, now);
+                a.pager.touched(now);
+                None
+            } else if !lit {
+                Some(at) // weckt nur
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// Hinweiszeile unter der Uhr: nur wenn etwas fehlt (kein Netzwerk), sonst steht dort nichts.
@@ -624,13 +691,7 @@ async fn self_update() -> Res {
 
 async fn station_update() -> Result<String, String> {
     let url = "https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/pi-station-aarch64";
-    let bytes = reqwest::get(url)
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?
-        .bytes()
-        .await
-        .map_err(|e| e.to_string())?;
+    let bytes = reqwest::get(url).await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
     if bytes.len() < 1_000_000 {
         return Err("Datei zu klein".into());
     }
@@ -679,11 +740,7 @@ async fn board_get() -> Res {
 
 async fn board_set(Json(mut m): Json<Value>) -> Res {
     m["cmd"] = json!("set");
-    tokio::task::spawn_blocking(move || board::ask(m, "set", Duration::from_secs(5)))
-        .await
-        .map_err(|e| bad(e.to_string()))?
-        .map(Json)
-        .map_err(bad)
+    tokio::task::spawn_blocking(move || board::ask(m, "set", Duration::from_secs(5))).await.map_err(|e| bad(e.to_string()))?.map(Json).map_err(bad)
 }
 
 async fn fw_list() -> Res {
@@ -735,7 +792,9 @@ async fn display_get(State(app): State<App>) -> Json<Value> {
     let now = Instant::now();
     let cur = shown(&a, now);
     let timer = cur.as_ref().and_then(|c| c.timer).map(|(end, total)| json!({"left": end.saturating_duration_since(now).as_secs(), "total": total}));
-    Json(json!({"state": cur.as_ref().map(|c| c.mode.clone()).unwrap_or_else(|| "idle".into()), "timer": timer, "from_board": a.ring.as_ref().is_some_and(|r| r.until > now), "room": a.room}))
+    Json(
+        json!({"state": cur.as_ref().map(|c| c.mode.clone()).unwrap_or_else(|| "idle".into()), "timer": timer, "from_board": a.ring.as_ref().is_some_and(|r| r.until > now), "room": a.room}),
+    )
 }
 
 #[derive(Deserialize)]
@@ -804,6 +863,7 @@ mod tests {
                        "cover": "", "duration_ms": 200_000, "position_ms": 10_000});
         on_station_msg(&app, &m);
         let now = Instant::now();
+        app.lock().unwrap().pager.cur = pages::PageId::Media; // Spotify-Seite steht
         let got = app.lock().unwrap().media.clone().unwrap();
         assert!(media_shown(&got, now));
         assert!(got.position(now + Duration::from_secs(5)) >= 15_000, "Zeit läuft weiter, solange es spielt");
@@ -826,6 +886,11 @@ mod tests {
         on_tap(&app, touch::Tap { x: 790.0, y: 470.0 }, 800, 480, true, true);
         on_tap(&app, touch::Tap { x: 790.0, y: 10.0 }, 800, 480, true, true);
         assert!(!app.lock().unwrap().media.as_ref().unwrap().playing, "Lautstärke-Ecken schalten nicht um");
+        // andere Seite (oder beim Wischen): Spotify-Knöpfe gelten nicht
+        app.lock().unwrap().pager.cur = pages::PageId::Clock;
+        on_tap(&app, tap, 800, 480, true, true);
+        assert!(!app.lock().unwrap().media.as_ref().unwrap().playing, "auf der Uhr pausiert Antippen nicht");
+        app.lock().unwrap().pager.cur = pages::PageId::Media;
         // pausiert bleibt der Screen eine Weile, dann wieder die Uhr
         let mut p = app.lock().unwrap().media.clone().unwrap();
         assert!(media_shown(&p, now + Duration::from_secs(60)));

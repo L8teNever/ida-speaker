@@ -1,11 +1,13 @@
 //! Touch des Displays ohne Bibliotheken: liest die Ereignisse direkt aus /dev/input/event* (evdev, z. B. ft5x06 am
-//! offiziellen 7"-Display) und meldet jedes Antippen mit der Stelle in Bildschirm-Pixeln.
+//! offiziellen 7"-Display) und meldet Antippen und waagrechtes Wischen in Bildschirm-Pixeln.
 
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
+const EV_SYN: u16 = 0x00;
+const SYN_REPORT: u16 = 0x00;
 const BTN_TOUCH: u16 = 0x14a;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -17,6 +19,61 @@ const ABS_MT_Y: u16 = 0x36;
 pub struct Tap {
     pub x: f32,
     pub y: f32,
+}
+
+/// Ab so vielen Pixeln waagrecht ist es Wischen statt Antippen
+pub const SWIPE_START: f32 = 30.0;
+
+/// Was der Finger macht
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gesture {
+    /// kurz angetippt (beim Loslassen, Finger kaum bewegt)
+    Tap(Tap),
+    /// wischt gerade: Weg seit dem Aufsetzen (x, Pixel, nach rechts positiv)
+    Drag { dx: f32 },
+    /// Wischen zu Ende: Weg und Tempo beim Loslassen (Pixel pro Millisekunde)
+    Release { dx: f32, vx: f32, at: Tap },
+}
+
+/// Macht aus Aufsetzen, Bewegen und Loslassen eine Geste. Wischen löst beim Loslassen nie ein Antippen aus.
+#[derive(Default)]
+pub struct Tracker {
+    start: Option<(f32, f32)>,
+    last: (f32, f32, Option<Instant>),
+    vx: f32,
+    swiping: bool,
+}
+
+impl Tracker {
+    /// Finger liegt (noch) auf, an dieser Stelle (beim Synchronisieren jedes Ereignis-Pakets)
+    pub fn moved(&mut self, x: f32, y: f32, now: Instant) -> Option<Gesture> {
+        let Some((sx, sy)) = self.start else {
+            self.start = Some((x, y));
+            self.last = (x, y, Some(now));
+            self.vx = 0.0;
+            self.swiping = false;
+            return None;
+        };
+        if let Some(t) = self.last.2 {
+            let dt = now.saturating_duration_since(t).as_secs_f32() * 1000.0;
+            if dt > 0.5 {
+                self.vx = 0.5 * self.vx + 0.5 * (x - self.last.0) / dt;
+            }
+        }
+        self.last = (x, y, Some(now));
+        let (dx, dy) = (x - sx, y - sy);
+        if !self.swiping && dx.abs() > SWIPE_START && dx.abs() > dy.abs() {
+            self.swiping = true;
+        }
+        self.swiping.then_some(Gesture::Drag { dx })
+    }
+
+    /// Finger hebt ab
+    pub fn up(&mut self) -> Option<Gesture> {
+        let (sx, _) = self.start.take()?;
+        let (x, y, _) = self.last;
+        Some(if self.swiping { Gesture::Release { dx: x - sx, vx: self.vx, at: Tap { x, y } } } else { Gesture::Tap(Tap { x, y }) })
+    }
 }
 
 #[repr(C)]
@@ -63,8 +120,8 @@ pub fn scale(v: i32, range: (i32, i32), size: usize) -> f32 {
     ((v - lo) as f32 / (hi - lo).max(1) as f32 * size as f32).clamp(0.0, size as f32 - 1.0)
 }
 
-/// Liest das Touch-Gerät in einem eigenen Thread; jedes Antippen geht an `on_tap`. Ohne Gerät: nichts.
-pub fn spawn(w: usize, h: usize, on_tap: impl Fn(Tap) + Send + 'static) {
+/// Liest das Touch-Gerät in einem eigenen Thread; jede Geste geht an `on_tap`. Ohne Gerät: nichts.
+pub fn spawn(w: usize, h: usize, on_tap: impl Fn(Gesture) + Send + 'static) {
     std::thread::spawn(move || {
         loop {
             match find() {
@@ -80,7 +137,7 @@ pub fn spawn(w: usize, h: usize, on_tap: impl Fn(Tap) + Send + 'static) {
     });
 }
 
-fn read_loop(path: &str, w: usize, h: usize, on_tap: &impl Fn(Tap)) -> Result<(), String> {
+fn read_loop(path: &str, w: usize, h: usize, on_tap: &impl Fn(Gesture)) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let fd = f.as_raw_fd();
@@ -91,6 +148,7 @@ fn read_loop(path: &str, w: usize, h: usize, on_tap: &impl Fn(Tap)) -> Result<()
     let size = std::mem::size_of::<libc::timeval>() + 8;
     let mut buf = vec![0u8; size * 64];
     let (mut x, mut y, mut down) = (0i32, 0i32, false);
+    let mut tr = Tracker::default();
     loop {
         let n = f.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
@@ -104,10 +162,19 @@ fn read_loop(path: &str, w: usize, h: usize, on_tap: &impl Fn(Tap)) -> Result<()
             match (typ, code) {
                 (EV_ABS, ABS_MT_X | ABS_X) => x = value,
                 (EV_ABS, ABS_MT_Y | ABS_Y) => y = value,
+                // die Stelle steht erst beim Synchronisieren fest (BTN_TOUCH kommt oft vor den Achsen)
                 (EV_KEY, BTN_TOUCH) if value == 1 => down = true,
                 (EV_KEY, BTN_TOUCH) if value == 0 && down => {
                     down = false;
-                    on_tap(Tap { x: scale(x, rx, w), y: scale(y, ry, h) });
+                    tr.moved(scale(x, rx, w), scale(y, ry, h), Instant::now());
+                    if let Some(g) = tr.up() {
+                        on_tap(g);
+                    }
+                }
+                (EV_SYN, SYN_REPORT) if down => {
+                    if let Some(g) = tr.moved(scale(x, rx, w), scale(y, ry, h), Instant::now()) {
+                        on_tap(g);
+                    }
                 }
                 _ => {}
             }
@@ -124,5 +191,37 @@ mod tests {
         assert_eq!(scale(0, (0, 799), 800), 0.0);
         assert!((scale(400, (0, 800), 800) - 400.0).abs() < 0.01);
         assert_eq!(scale(5000, (0, 4095), 480), 479.0);
+    }
+
+    #[test]
+    fn antippen_und_wischen() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // kaum bewegt: Antippen an der letzten Stelle
+        let mut tr = Tracker::default();
+        assert_eq!(tr.moved(100.0, 100.0, ms(0)), None);
+        assert_eq!(tr.moved(110.0, 108.0, ms(30)), None);
+        assert_eq!(tr.up(), Some(Gesture::Tap(Tap { x: 110.0, y: 108.0 })));
+        assert_eq!(tr.up(), None, "zweimal loslassen: nichts");
+        // nach links wischen: Ziehen, dann Loslassen mit Tempo, kein Antippen
+        assert_eq!(tr.moved(600.0, 200.0, ms(100)), None);
+        assert_eq!(tr.moved(590.0, 202.0, ms(116)), None);
+        assert_eq!(tr.moved(500.0, 210.0, ms(132)), Some(Gesture::Drag { dx: -100.0 }));
+        assert_eq!(tr.moved(400.0, 215.0, ms(148)), Some(Gesture::Drag { dx: -200.0 }));
+        match tr.up() {
+            Some(Gesture::Release { dx, vx, .. }) => {
+                assert!(dx == -200.0 && vx < -2.0, "dx {dx}, vx {vx}")
+            }
+            g => panic!("{g:?}"),
+        }
+        // senkrecht ist kein Wischen
+        tr.moved(400.0, 100.0, ms(200));
+        assert_eq!(tr.moved(410.0, 300.0, ms(260)), None);
+        assert!(matches!(tr.up(), Some(Gesture::Tap(_))));
+        // wieder zurück zum Start gewischt: bleibt Wischen (kein Knopf beim Loslassen)
+        tr.moved(400.0, 100.0, ms(300));
+        tr.moved(300.0, 100.0, ms(320));
+        assert_eq!(tr.moved(398.0, 100.0, ms(340)), Some(Gesture::Drag { dx: -2.0 }));
+        assert!(matches!(tr.up(), Some(Gesture::Release { .. })));
     }
 }
