@@ -4,6 +4,7 @@
 
 mod board;
 mod gateway;
+mod lyrics;
 mod menu;
 mod pages;
 mod screen;
@@ -53,6 +54,8 @@ struct Inner {
     board_msg: String,
     /// Was Spotify im Raum spielt (vom Server, Nachricht `media`)
     media: Option<Media>,
+    /// Songtext zum aktuellen Lied (wird nachgeladen)
+    lyrics: lyrics::Lookup,
     /// Cover zum aktuellen Lied (wird nachgeladen)
     cover: Option<Arc<screen::Cover>>,
     /// Nachts: Display an bis (nach Antippen)
@@ -166,6 +169,19 @@ fn on_station_msg(app: &App, v: &Value) {
                     tokio::spawn(load_cover(app.clone(), m.cover.clone()));
                 }
             }
+            // Songtext: neues Lied (oder jetzt bekannte Dauer) → neu suchen
+            let key = lyrics::key(&m.artist, &m.track, m.duration_ms);
+            let have = match &a.lyrics {
+                lyrics::Lookup::None => None,
+                lyrics::Lookup::Loading(k) | lyrics::Lookup::Missing(k) => Some(k.clone()),
+                lyrics::Lookup::Found(l) => Some(l.key.clone()),
+            };
+            if m.running && !m.track.is_empty() && have.as_deref() != Some(key.as_str()) {
+                a.lyrics = lyrics::Lookup::Loading(key.clone());
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(load_lyrics(app.clone(), key, m.artist.clone(), m.track.clone(), m.duration_ms));
+                }
+            }
             a.media = Some(m);
         }
         // Lautstärke: `volume` zeigt die Anzeige oben, `welcome` (beim Verbinden) merkt sich nur den Wert
@@ -202,6 +218,23 @@ fn on_station_msg(app: &App, v: &Value) {
 }
 
 /// Cover laden und dekodieren; kommt es zu spät (anderes Lied), wird es verworfen
+/// Songtext holen und, wenn noch dasselbe Lied läuft, merken
+async fn load_lyrics(app: App, key: String, artist: String, track: String, duration_ms: u64) {
+    let r = lyrics::fetch(&artist, &track, duration_ms).await;
+    let mut a = app.lock().unwrap();
+    if !matches!(&a.lyrics, lyrics::Lookup::Loading(k) if *k == key) {
+        return; // inzwischen ein anderes Lied
+    }
+    a.lyrics = match r {
+        Ok(Some(l)) => lyrics::Lookup::Found(l),
+        Ok(None) => lyrics::Lookup::Missing(key),
+        Err(e) => {
+            tracing::info!("Songtext: {e}");
+            lyrics::Lookup::Missing(key)
+        }
+    };
+}
+
 async fn load_cover(app: App, url: String) {
     let got = async {
         let r = reqwest::Client::new().get(&url).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
@@ -523,6 +556,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_clock = screen::Renderer::new(fb.w, fb.h);
         let mut page_timer = screen::Renderer::new(fb.w, fb.h);
         let mut page_media = screen::Renderer::new(fb.w, fb.h);
+        let mut page_lyrics = screen::Renderer::new(fb.w, fb.h);
         let mut backlight = screen::Backlight::find();
         if let Some(v) = std::fs::read_to_string(BRIGHT_FILE).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
             menu::BRIGHT.store(v.clamp(10, 100), std::sync::atomic::Ordering::Relaxed);
@@ -576,7 +610,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let a = app.lock().unwrap();
                 (a.volume.unwrap_or(0) as f32, a.volume_at.map(|at| volume_alpha(now.saturating_duration_since(at))).unwrap_or(0.0))
             };
-            let (cur, hint, media, cover, on) = {
+            let (cur, hint, media, cover, lyr, on) = {
                 let mut a = app.lock().unwrap();
                 if a.ai_until.is_some_and(|u| u <= unix_now()) {
                     a.ai_until = None; // abgelaufen: wieder normal
@@ -584,7 +618,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let cur = shown(&a, now);
                 let ringing = cur.as_ref().is_some_and(|c| c.mode == "ringing");
                 let on = screen_on(night, ringing, a.touch_until, a.ai_until, now, unix_now());
-                (cur, a.hint.clone(), a.media.clone().filter(|m| media_shown(m, now)), a.cover.clone(), on)
+                (cur, a.hint.clone(), a.media.clone().filter(|m| media_shown(m, now)), a.cover.clone(), a.lyrics.clone(), on)
             };
             let timer = timer_left(cur.as_ref(), now);
             let list = pages::list(timer.is_some(), media.is_some());
@@ -638,6 +672,13 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     cover: cover.as_deref().filter(|c| c.url == m.cover),
                     clock: &hhmm,
                 });
+                let pos_ms = m.position(now);
+                let (status, lines, cur_line, synced): (&str, &[(u64, String)], Option<usize>, bool) = match &lyr {
+                    lyrics::Lookup::Found(l) => ("", &l.lines, if l.synced { lyrics::current(&l.lines, pos_ms) } else { None }, l.synced),
+                    lyrics::Lookup::Loading(_) | lyrics::Lookup::None => ("Suche Songtext …", &[], None, false),
+                    lyrics::Lookup::Missing(_) => ("Kein Songtext gefunden", &[], None, false),
+                };
+                dirty |= page_lyrics.set_lyrics(&screen::LyricsView { title: &m.track, clock: &hhmm, lines, cur: cur_line, synced, status });
             }
             // Lautstärke-Anzeige: Balken gleitet zum neuen Wert
             // (ausgeblendet folgt er dem Wert, damit er beim Einblenden vom alten Stand losgleitet)
@@ -651,6 +692,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         pages::PageId::Clock => &page_clock,
                         pages::PageId::Timer => &page_timer,
                         pages::PageId::Media => &page_media,
+                        pages::PageId::Lyrics => &page_lyrics,
                     })
                     .collect();
                 r.compose(&shown, pos);

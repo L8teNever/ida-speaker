@@ -53,6 +53,17 @@ pub struct Cover {
 }
 
 /// Was der Spotify-Screen zeigt
+pub struct LyricsView<'a> {
+    pub title: &'a str,
+    pub clock: &'a str,
+    pub lines: &'a [(u64, String)],
+    /// Zeile, die gerade dran ist (nur mit Zeitmarken)
+    pub cur: Option<usize>,
+    pub synced: bool,
+    /// Meldung statt Text („Suche Songtext …“, „Kein Songtext gefunden“); leer = Text zeigen
+    pub status: &'a str,
+}
+
 pub struct MediaView<'a> {
     pub track: &'a str,
     pub artist: &'a str,
@@ -491,6 +502,77 @@ impl Renderer {
         } else {
             self.fill_tri([(cx - 9.0, by - 15.0), (cx - 9.0, by + 15.0), (cx + 15.0, by)], 0x000000);
         }
+        true
+    }
+
+    /// Zeilen auf die Breite umbrechen (Wörter), mit der Schrift der Medien-Seite
+    fn wrap(&self, s: &str, px: f32, max_w: f32) -> Vec<String> {
+        let font = &self.media_font;
+        let width = |t: &str| -> f32 { t.chars().map(|c| font.metrics(c, px).advance_width).sum() };
+        let mut out: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for word in s.split_whitespace() {
+            let try_line = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if !cur.is_empty() && width(&try_line) > max_w {
+                out.push(std::mem::take(&mut cur));
+                cur = word.to_string();
+            } else {
+                cur = try_line;
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    /// Songtext-Seite: oben Titel · Uhrzeit; mit Zeitmarken groß die aktuelle Zeile, davor und danach blasser,
+    /// sonst der Text von oben. `status` (z. B. „Suche Songtext …“) ersetzt den Text. Liefert true bei Änderung.
+    pub fn set_lyrics(&mut self, v: &LyricsView) -> bool {
+        let key = format!("lyrics|{}|{}|{:?}|{}|{}|{}", v.title, v.clock, v.cur, v.status, v.lines.len(), v.synced);
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let m = GLOW + 24.0;
+        let avail = w - 2.0 * m;
+        self.text(&format!("{} · {}", v.title, v.clock), 24.0, w / 2.0, m + 18.0, 0x8a8a8a, 1, avail);
+        if !v.status.is_empty() {
+            self.text(v.status, 28.0, w / 2.0, h / 2.0, 0x8a8a8a, 1, avail);
+            return true;
+        }
+        if !v.synced {
+            // ganzer Text von oben, so viele Zeilen wie passen
+            let mut y = m + 64.0;
+            for (_, l) in v.lines.iter().take(10) {
+                if y > h - m - 40.0 {
+                    break;
+                }
+                self.text(l, 26.0, w / 2.0, y, 0xdddddd, 1, avail);
+                y += 34.0;
+            }
+            return true;
+        }
+        let line = |i: Option<usize>, d: i32| -> String { i.and_then(|i| (i as i32 + d).try_into().ok()).and_then(|i: usize| v.lines.get(i)).map(|(_, l)| l.clone()).unwrap_or_default() };
+        let cur = v.cur;
+        // aktuelle Zeile: bis zu drei Zeilen, in der Mitte
+        let main_txt = if cur.is_some() { line(cur, 0) } else { String::new() };
+        let main = self.wrap(&main_txt, 40.0, avail);
+        let lh = 50.0;
+        let top = h / 2.0 - (main.len().min(3) as f32 * lh) / 2.0 + 34.0;
+        for (i, l) in main.iter().take(3).enumerate() {
+            self.text(l, 40.0, w / 2.0, top + i as f32 * lh, 0xffffff, 1, avail);
+        }
+        // davor und danach (blasser, eine Zeile, gekürzt)
+        let prev = if cur.is_some() { line(cur, -1) } else { String::new() };
+        let next1 = if cur.is_some() { line(cur, 1) } else { line(Some(0), 0) };
+        let next2 = if cur.is_some() { line(cur, 2) } else { line(Some(0), 1) };
+        self.text(&prev, 26.0, w / 2.0, top - 62.0, 0x555555, 1, avail);
+        let after = top + main.len().min(3) as f32 * lh - 8.0;
+        self.text(&next1, 28.0, w / 2.0, after + 30.0, 0x8a8a8a, 1, avail);
+        self.text(&next2, 24.0, w / 2.0, after + 66.0, 0x555555, 1, avail);
         true
     }
 

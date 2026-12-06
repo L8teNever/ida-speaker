@@ -12,6 +12,7 @@ pub enum PageId {
     Clock,
     Timer,
     Media,
+    Lyrics,
 }
 
 /// Von IDA auf eine Seite gestellt („zeig Spotify“, „wie lange läuft der Timer“): so lange bleibt sie, dann zurück
@@ -24,6 +25,7 @@ impl PageId {
             "clock" | "uhr" => Some(PageId::Clock),
             "timer" => Some(PageId::Timer),
             "media" | "spotify" | "musik" => Some(PageId::Media),
+            "lyrics" | "songtext" | "text" => Some(PageId::Lyrics),
             _ => None,
         }
     }
@@ -45,6 +47,7 @@ pub fn list(timer: bool, media: bool) -> Vec<PageId> {
     }
     if media {
         v.push(PageId::Media);
+        v.push(PageId::Lyrics);
     }
     v
 }
@@ -146,7 +149,7 @@ impl Pager {
             self.go(list, PageId::Media, w, now);
         } else if fresh(PageId::Timer) {
             // vorher Spotify: später wieder dorthin; sonst bleibt der Timer stehen
-            self.return_to = (self.cur == PageId::Media).then_some((PageId::Media, now + AUTO_RETURN));
+            self.return_to = matches!(self.cur, PageId::Media | PageId::Lyrics).then_some((self.cur, now + AUTO_RETURN));
             self.go(list, PageId::Timer, w, now);
         }
         if !list.contains(&self.cur) {
@@ -226,8 +229,8 @@ mod tests {
     #[test]
     fn seitenliste() {
         assert_eq!(list(false, false), vec![PageId::Clock]);
-        assert_eq!(list(true, true), vec![PageId::Clock, PageId::Timer, PageId::Media]);
-        assert_eq!(list(false, true), vec![PageId::Clock, PageId::Media]);
+        assert_eq!(list(true, true), vec![PageId::Clock, PageId::Timer, PageId::Media, PageId::Lyrics]);
+        assert_eq!(list(false, true), vec![PageId::Clock, PageId::Media, PageId::Lyrics]);
     }
 
     #[test]
@@ -257,17 +260,22 @@ mod tests {
         p.release(&l, -60.0, -1.2, W, t);
         assert_eq!(p.cur, PageId::Media);
         let t = settle(&mut p, &l, t);
+        // weiter zum Songtext
+        p.drag(&l, -300.0, W, t);
+        p.release(&l, -300.0, -0.1, W, t);
+        assert_eq!(p.cur, PageId::Lyrics);
+        let t = settle(&mut p, &l, t);
         // am Ende geht es nicht weiter, gibt nur nach
         p.drag(&l, -400.0, W, t);
         let pos = p.pos(&l, W, t);
-        assert!(pos > 2.0 && pos < 2.2, "gibt nach: {pos}");
+        assert!(pos > 3.0 && pos < 3.2, "gibt nach: {pos}");
         p.release(&l, -400.0, -2.0, W, t);
-        assert_eq!(p.cur, PageId::Media);
+        assert_eq!(p.cur, PageId::Lyrics);
         // nach rechts zurück
         let t = settle(&mut p, &l, t);
         p.drag(&l, 500.0, W, t);
         p.release(&l, 500.0, 0.5, W, t);
-        assert_eq!(p.cur, PageId::Timer);
+        assert_eq!(p.cur, PageId::Media);
     }
 
     #[test]
