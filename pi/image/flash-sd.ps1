@@ -1,0 +1,104 @@
+# IDA Station: SD-Karte direkt vom PC beschreiben (Windows, PowerShell als Administrator).
+# Aufruf (den Befehl zeigt IDA unter Einstellungen -> Lautsprecher -> SD-Karte):
+#   & ([scriptblock]::Create((irm https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/flash-sd.ps1))) -Ssid "MeinWLAN" -HostName "ida-station" -Room "Wohnzimmer"
+# Das Skript holt das Image, lässt dich die Karte wählen (nur USB/SD, nie die Systemplatte) und schreibt sie.
+param(
+    [string]$Ssid = "",
+    [string]$HostName = "ida-station",
+    [string]$Room = "",
+    [string]$Country = "DE",
+    [string]$Url = "https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/ida-station.img.gz"
+)
+$ErrorActionPreference = 'Stop'
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) {
+    Write-Host "Dieses Fenster hat keine Administrator-Rechte. Schließe es, öffne PowerShell per Rechtsklick -> 'Als Administrator ausführen' und füge den Befehl erneut ein." -ForegroundColor Yellow
+    return
+}
+
+Write-Host "`n=== IDA Station: SD-Karte beschreiben ===`n" -ForegroundColor Cyan
+
+# 1) Karte wählen (nur Wechseldatenträger, nie das System)
+$disks = @(Get-Disk | Where-Object { $_.BusType -in 'USB', 'SD', 'MMC' -and -not $_.IsSystem -and -not $_.IsBoot -and $_.Size -ge 3GB -and $_.Size -le 300GB })
+if (-not $disks.Count) { Write-Host "Keine SD-Karte gefunden. Karte in den Kartenleser stecken und den Befehl noch einmal ausführen." -ForegroundColor Red; return }
+Write-Host "Gefundene Laufwerke:"
+foreach ($d in $disks) { Write-Host ("  [{0}]  {1}  {2} GB  ({3})" -f $d.Number, $d.FriendlyName, [math]::Round($d.Size / 1GB), $d.BusType) }
+$pick = Read-Host "`nNummer der SD-Karte"
+$disk = $disks | Where-Object { "$($_.Number)" -eq $pick.Trim() } | Select-Object -First 1
+if (-not $disk) { Write-Host "Ungültige Nummer. Es wurde nichts verändert." -ForegroundColor Red; return }
+$n = [int]$disk.Number
+
+# 2) Einstellungen für den Pi
+if (-not $Ssid) { $Ssid = Read-Host "WLAN-Name (leer lassen = später auf der Verwaltungsseite einstellen)" }
+$plain = ""
+if ($Ssid) {
+    $sec = Read-Host "WLAN-Passwort (leer = offenes Netz)" -AsSecureString
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+}
+$setup = @{ hostname = $HostName; ssid = $Ssid; password = $plain; country = $Country.ToUpper(); room = $Room }
+
+Write-Host ""
+Write-Host ("ACHTUNG: '{0}' ({1} GB) wird komplett gelöscht." -f $disk.FriendlyName, [math]::Round($disk.Size / 1GB)) -ForegroundColor Yellow
+if ((Read-Host "Zum Bestätigen JA eintippen") -ne 'JA') { Write-Host "Abgebrochen. Es wurde nichts verändert."; return }
+
+# 3) Image laden
+$gz = Join-Path $env:TEMP 'ida-station.img.gz'
+Write-Host "`nLade das Image ..."
+& curl.exe -L --fail -# -o $gz $Url
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $gz)) { Write-Host "Download fehlgeschlagen (gibt es das Image schon? Release pi-latest)." -ForegroundColor Red; return }
+
+# 4) Schreiben
+try {
+    $d = Get-Disk -Number $n   # noch einmal prüfen
+    if ($d.IsSystem -or $d.IsBoot -or $d.BusType -notin @('USB', 'SD', 'MMC')) { throw "Laufwerk $n ist keine SD-Karte." }
+    Set-Disk -Number $n -IsReadOnly $false -ErrorAction SilentlyContinue
+    Set-Disk -Number $n -IsOffline $false -ErrorAction SilentlyContinue
+    if ($d.PartitionStyle -ne 'RAW') { Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false }
+
+    $in = [IO.File]::OpenRead($gz)
+    $gs = New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)
+    $out = New-Object IO.FileStream("\\.\PhysicalDrive$n", [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite, 4194304, [IO.FileOptions]::WriteThrough)
+    $buf = New-Object byte[] 4194304
+    $last = Get-Date
+    try {
+        while ($true) {
+            $got = 0
+            while ($got -lt $buf.Length) { $r = $gs.Read($buf, $got, $buf.Length - $got); if ($r -le 0) { break }; $got += $r }
+            if ($got -eq 0) { break }
+            $w = [int]([math]::Ceiling($got / 512.0) * 512)
+            if ($w -gt $got) { [Array]::Clear($buf, $got, $w - $got) }
+            $out.Write($buf, 0, $w)
+            if (((Get-Date) - $last).TotalSeconds -ge 1) {
+                $last = Get-Date
+                Write-Progress -Activity "Schreibe auf die SD-Karte" -PercentComplete ([math]::Min(99, [math]::Floor($in.Position * 100 / $in.Length)))
+            }
+            if ($got -lt $buf.Length) { break }
+        }
+        $out.Flush($true)
+    } finally { $out.Dispose(); $gs.Dispose(); $in.Dispose() }
+    Write-Progress -Activity "Schreibe auf die SD-Karte" -Completed
+
+    # 5) Einstellungen auf die Boot-Partition
+    Write-Host "Lege die Einstellungen auf die Karte ..."
+    Update-Disk -Number $n -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 3
+    $part = $null
+    for ($i = 0; $i -lt 20 -and -not $part; $i++) {
+        $part = Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue | Where-Object { $_.PartitionNumber -eq 1 } | Select-Object -First 1
+        if (-not $part) { Start-Sleep -Seconds 1 }
+    }
+    if (-not $part) { throw 'Boot-Partition der Karte nicht gefunden' }
+    if (-not $part.DriveLetter) { Add-PartitionAccessPath -DiskNumber $n -PartitionNumber 1 -AssignDriveLetter; $part = Get-Partition -DiskNumber $n -PartitionNumber 1 }
+    $letter = $part.DriveLetter
+    if (-not $letter) { throw 'Boot-Partition hat keinen Laufwerksbuchstaben' }
+    [IO.File]::WriteAllText("${letter}:\ida-setup.json", ($setup | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+    Start-Sleep -Seconds 1
+    Set-Disk -Number $n -IsOffline $true -ErrorAction SilentlyContinue
+    Write-Host "`nFertig. Karte entfernen, in den Pi stecken, Display und Strom anschließen." -ForegroundColor Green
+    Write-Host "Nach 1-2 Minuten zeigt das Display die Uhr und die Adresse der Verwaltungsseite (http://$HostName.local:8081)."
+} catch {
+    Write-Host "Fehler: $($_.Exception.Message)" -ForegroundColor Red
+} finally {
+    Remove-Item $gz -ErrorAction SilentlyContinue
+}

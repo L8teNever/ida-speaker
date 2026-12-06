@@ -64,3 +64,5 @@ jobs:
             out/ida-station.img.gz
             out/ida-station.img.xz.sha256
             out/os-list.json
+            pi/image/flash-sd.ps1
+            pi/image/flash-sd.sh

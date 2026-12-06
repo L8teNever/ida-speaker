@@ -10,8 +10,12 @@
 <h1>IDA Station auf SD-Karte</h1>
 <p class="mut">Für den Raspberry Pi 3B+ (und neuer) mit dem 7"-Touch-Display. <a href="./">← zurück zur Board-Firmware</a></p>
 
-<h2>Am einfachsten: direkt in IDA</h2>
-<p>In IDA: <b>Einstellungen → Lautsprecher → SD-Karte für die Station</b>. Karte in den Kartenleser deines PCs (mit ida-connect), WLAN und Name eintragen, „Karte beschreiben“. Fertig.</p>
+<h2>Am einfachsten: ein Befehl im Terminal</h2>
+<p>In IDA: <b>Einstellungen → Lautsprecher → SD-Karte für die Station</b>. IDA zeigt dort einen Befehl, den du im Terminal deines PCs einfügst. Er lädt das Image, du wählst die Karte aus, und es wird direkt auf deinem PC geschrieben.</p>
+<p class="mut">Ohne IDA, Windows (PowerShell als Administrator):</p>
+<pre>&amp; ([scriptblock]::Create((irm https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/flash-sd.ps1)))</pre>
+<p class="mut">Linux / macOS:</p>
+<pre>curl -fsSL https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/flash-sd.sh | sudo bash</pre>
 
 <h2>Von Hand</h2>
 <ol>
