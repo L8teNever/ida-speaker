@@ -1,18 +1,20 @@
 //! Board am USB-Kabel: Einstellungen lesen/setzen (Zeilenprotokoll aus firmware/main/usbcfg.c)
-//! und per espflash flashen (nur auf Knopfdruck).
+//! und per espflash flashen (nur auf Knopfdruck). Den Port selbst hält `usb.rs`.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 const REPO: &str = "L8teNever/ida-speaker";
 const BOARD_JSON: &str = "/etc/ida/board.json";
 pub const DEFAULT_SERVER: &str = "wss://ida.kulbarts.com/api/v1/speaker/board";
 
-/// Der USB-Port gehört immer nur einem: Einrichten, Verwaltungsseite und Flashen warten aufeinander.
-static PORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static FLASHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Steigt bei jeder Änderung, nach der ein Board neu eingerichtet werden muss (Raum, Server, Schlüssel, Flashen).
+static GEN: AtomicU64 = AtomicU64::new(1);
+pub fn reprovision() {
+    GEN.fetch_add(1, Ordering::SeqCst);
+}
 
 /// Server und Schlüssel für Boards (aus /etc/ida/board.json, geschrieben von ida-setup oder der Verwaltungsseite).
 pub fn config() -> (String, String) {
@@ -26,7 +28,9 @@ pub fn save_config(server: &str, token: &str) -> Result<(), String> {
     let server = if server.trim().is_empty() { old_server } else { server.trim().to_string() };
     let token = if token.trim().is_empty() { old_token } else { token.trim().to_string() };
     std::fs::create_dir_all("/etc/ida").map_err(|e| e.to_string())?;
-    std::fs::write(BOARD_JSON, json!({"server": server, "token": token}).to_string()).map_err(|e| e.to_string())
+    crate::sys::write_secret(BOARD_JSON, &json!({"server": server, "token": token}).to_string())?;
+    reprovision();
+    Ok(())
 }
 
 /// Erster passender Port des Boards (Espressif USB-Serial-JTAG: 303a:1001).
@@ -61,45 +65,9 @@ pub fn find_port() -> Option<String> {
     acm.first().map(|n| format!("/dev/{n}"))
 }
 
-/// Eine Anfrage an das Board, Antwort ist die erste Zeile "IDA:{json}" mit passendem `type`.
-/// Der Port wird ohne DTR/RTS-Wechsel geöffnet, damit das Board nicht neu startet.
+/// Eine Anfrage an das Board (über den Port-Thread in `usb.rs`).
 pub fn ask(req: Value, want: &'static str, timeout: Duration) -> Result<Value, String> {
-    if FLASHING.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err("Das Board wird gerade geflasht".into());
-    }
-    let _lock = PORT.lock().unwrap_or_else(|e| e.into_inner());
-    let name = find_port().ok_or("Kein Board am USB gefunden")?;
-    let mut port = serialport::new(&name, 115_200)
-        .timeout(Duration::from_millis(300))
-        .dtr_on_open(false)
-        .open()
-        .map_err(|e| format!("{name}: {e}"))?;
-    let _ = port.write_data_terminal_ready(false);
-    let _ = port.write_request_to_send(false);
-    let mut line = req.to_string();
-    line.push('\n');
-    port.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(port);
-    let start = Instant::now();
-    let mut buf = String::new();
-    while start.elapsed() < timeout {
-        buf.clear();
-        match reader.read_line(&mut buf) {
-            Ok(0) => continue,
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-        let Some(rest) = buf.trim().strip_prefix("IDA:").or_else(|| buf.find("IDA:{").map(|i| &buf[i + 4..])) else {
-            continue;
-        };
-        if let Ok(v) = serde_json::from_str::<Value>(rest.trim()) {
-            if v["type"] == want || v["type"] == "error" {
-                return Ok(v);
-            }
-        }
-    }
-    Err("Keine Antwort vom Board (läuft die Firmware? Einstellungen per USB gibt es erst nach dem Start)".into())
+    crate::usb::ask(req, want, timeout)
 }
 
 // ---- Firmware ----
@@ -157,20 +125,59 @@ async fn download(url: &str, path: &str, log: &impl Fn(String)) -> Result<(), St
     tokio::fs::write(path, &bytes).await.map_err(|e| e.to_string())
 }
 
+/// NVS (WLAN, Server, Raum, Schlüssel) liegt bei 0x9000..0xF000 (firmware/partitions.csv).
+const NVS_START: usize = 0x9000;
+const NVS_END: usize = 0xF000;
+
+/// Teilt das ganze Image (ab 0x0, Lücken mit 0xFF) in die Stücke, die geschrieben werden: alles außer dem NVS.
+/// Ergebnis: (Adresse, Bytes). Folgende 0xFF am Ende fallen weg (spart Zeit beim Schreiben).
+pub fn split_keep_nvs(full: &[u8]) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    if full.len() <= NVS_END + 0x10000 {
+        return Err("Image zu klein, das ist kein ganzes Board-Image".into());
+    }
+    // Partitionstabelle (0x8000) beginnt mit 0xAA 0x50
+    if full[0x8000] != 0xAA || full[0x8001] != 0x50 {
+        return Err("Keine Partitionstabelle bei 0x8000, falsches Image".into());
+    }
+    if full[NVS_START..NVS_END].iter().any(|&b| b != 0xFF) {
+        return Err("Image enthält Daten im Einstellungs-Bereich (NVS), so nicht flashbar".into());
+    }
+    let tail = &full[NVS_END..];
+    let end = tail.iter().rposition(|&b| b != 0xFF).map(|i| i + 1).unwrap_or(0);
+    // Auf 4 Byte auffüllen (Flash-Schreiben in Wörtern)
+    let end = (end + 3) & !3;
+    let end = end.min(tail.len());
+    Ok(vec![(NVS_END, tail[..end].to_vec()), (0, full[..NVS_START].to_vec())])
+}
+
+async fn wait_port(log: &impl Fn(String)) -> Result<String, String> {
+    for _ in 0..40 {
+        if let Some(p) = find_port() {
+            return Ok(p);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    log("Board nicht gefunden".into());
+    Err("Kein Board am USB gefunden (BOOT halten und RESET drücken hilft)".into())
+}
+
+async fn espflash_write(port: &str, offset: usize, path: &str) -> Result<String, String> {
+    let off = format!("{offset:#x}");
+    crate::sys::run("espflash", &["write-bin", "--skip-update-check", "--port", port, "--chip", "esp32s3", &off, path]).await
+}
+
 /// Firmware laden und flashen. `log` bekommt jede Meldung (für die Seite).
-/// Normal: nur das Programm (`ida-board.bin`) an den App-Platz ota_0 (0x20000) – WLAN, Server und Raum (NVS) bleiben erhalten.
-/// `erase`: erst alles löschen, dann das ganze Image ab 0x0 (Bootloader, Partitionen, Programm, Wake-Word-Modell).
+/// Immer das ganze Image (Bootloader, Partitionen, Programm, Wake-Word-Modell), damit alte Boards mit anderer
+/// Aufteilung nicht abstürzen. Normal ohne den NVS-Bereich: WLAN, Server, Raum und Schlüssel bleiben erhalten.
+/// `erase` („Alles neu“): auch der NVS wird überschrieben, das Board ist danach unkonfiguriert (der Pi richtet es neu ein).
 pub async fn flash(tag: &str, erase: bool, log: impl Fn(String)) -> Result<(), String> {
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
-            FLASHING.store(false, std::sync::atomic::Ordering::SeqCst);
+            crate::usb::resume();
+            reprovision();
         }
     }
-    FLASHING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _g = Guard;
-    // Laufende Abfragen zu Ende kommen lassen, dann gehört der Port dem Flasher
-    drop(tokio::task::spawn_blocking(|| drop(PORT.lock().unwrap_or_else(|e| e.into_inner()))).await);
     let list = releases().await?;
     let rel = list
         .as_array()
@@ -178,18 +185,31 @@ pub async fn flash(tag: &str, erase: bool, log: impl Fn(String)) -> Result<(), S
         .ok_or_else(|| format!("Release {tag} nicht gefunden"))?;
     let dir = "/var/lib/ida/firmware";
     tokio::fs::create_dir_all(dir).await.map_err(|e| e.to_string())?;
-    let (key, offset, file) = if erase { ("url_full", "0x0", "full") } else { ("url_app", "0x20000", "app") };
-    let url = rel[key].as_str().ok_or("keine Adresse")?.to_string();
-    let path = format!("{dir}/{tag}-{file}.bin");
+    let url = rel["url_full"].as_str().ok_or("keine Adresse")?.to_string();
+    let path = format!("{dir}/{tag}-full.bin");
     download(&url, &path, &log).await?;
-    let port = find_port().ok_or("Kein Board am USB gefunden (BOOT halten und RESET drücken hilft)")?;
-    log(format!("Flashe auf {port} ab {offset} …"));
-    if erase {
-        log("Alles löschen …".into());
-        crate::sys::run("espflash", &["erase-flash", "--port", &port, "--chip", "esp32s3"]).await?;
+    let full = tokio::fs::read(&path).await.map_err(|e| e.to_string())?;
+    let parts = if erase { vec![(0usize, full)] } else { split_keep_nvs(&full)? };
+    let mut files = Vec::new();
+    for (i, (off, data)) in parts.iter().enumerate() {
+        let p = format!("{dir}/{tag}-part{i}.bin");
+        tokio::fs::write(&p, data).await.map_err(|e| e.to_string())?;
+        files.push((*off, p, data.len()));
     }
-    let out = crate::sys::run("espflash", &["write-bin", "--port", &port, "--chip", "esp32s3", offset, &path]).await?;
-    log(out);
+    log("Gebe den USB-Port frei …".into());
+    tokio::task::spawn_blocking(crate::usb::release).await.map_err(|e| e.to_string())?;
+    let _g = Guard;
+    log(if erase { "Alles neu: ganzes Image, Einstellungen werden gelöscht".into() } else { "Ganzes Image, Einstellungen (WLAN, Server, Raum) bleiben".into() });
+    for (off, p, len) in &files {
+        let port = wait_port(&log).await?;
+        log(format!("Schreibe {} KB ab {off:#x} auf {port} …", len / 1024));
+        let out = espflash_write(&port, *off, p).await?;
+        log(out.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("ok").to_string());
+        tokio::time::sleep(Duration::from_millis(800)).await; // Board startet neu, USB meldet sich neu an
+    }
+    for (_, p, _) in &files {
+        let _ = tokio::fs::remove_file(p).await;
+    }
     log("Fertig. Das Board startet neu.".into());
     Ok(())
 }
@@ -200,45 +220,74 @@ pub async fn flash(tag: &str, erase: bool, log: impl Fn(String)) -> Result<(), S
 async fn pi_wifi() -> Option<(String, String)> {
     let act = crate::sys::run("nmcli", &["-t", "-f", "NAME,TYPE", "con", "show", "--active"]).await.ok()?;
     let name = act.lines().find_map(|l| l.strip_suffix(":802-11-wireless"))?.replace("\\:", ":");
-    let ssid = crate::sys::run("nmcli", &["-g", "802-11-wireless.ssid", "con", "show", &name]).await.ok()?;
-    let psk = crate::sys::run("nmcli", &["-s", "-g", "802-11-wireless-security.psk", "con", "show", &name]).await.unwrap_or_default();
+    let ssid = crate::sys::run("nmcli", &["-e", "no", "-g", "802-11-wireless.ssid", "con", "show", &name]).await.ok()?;
+    let psk = crate::sys::run("nmcli", &["-e", "no", "-s", "-g", "802-11-wireless-security.psk", "con", "show", &name]).await.unwrap_or_default();
     Some((ssid, psk))
 }
 
-/// Beobachtet den USB-Port. Taucht ein Board auf, fragt der Pi es einmal und gibt ihm WLAN, Server, Raum und Schlüssel,
-/// wenn sie fehlen. Flasht nie von allein. `status` bekommt eine Meldung für Verwaltungsseite und Display.
+/// Beobachtet den USB-Port. Taucht ein Board auf, fragt der Pi es und gibt ihm WLAN, Server, Raum und Schlüssel,
+/// wenn sie fehlen oder anders sind. Erneut nach jeder Änderung (Raum, Server, Flashen) und nach dem Wiederanstecken.
+/// Flasht nie von allein. Antwortet das Board nicht, versucht er es mit wachsender Pause weiter (höchstens alle 5 Min.).
+/// `status` bekommt eine Meldung für die Verwaltungsseite.
 pub async fn provision_loop(status: impl Fn(String) + Send + 'static, room: impl Fn() -> String + Send + 'static) {
-    let mut handled: Option<String> = None;
-    let mut tries = 0u32;
-    let mut missing_since = 0u32;
+    // (Port-Öffnung, Generation), für die alles passt
+    let mut done: Option<(u64, u64)> = None;
+    let mut fails = 0u32; // Fehlversuche in Folge (Pause wächst)
+    let mut sets = 0u32; // "set" geschickt, ohne dass danach alles passte
+    let mut next_try = tokio::time::Instant::now();
+    let mut seen: Option<u64> = None;
+    let mut absent = 0u32;
+    let mut last_gen = 0u64;
     loop {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        if FLASHING.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if crate::usb::held() {
             continue;
         }
-        let Some(port) = find_port() else {
-            // Board abgesteckt (oder startet gerade neu): erst nach ~30 s als „weg“ werten
-            missing_since += 1;
-            if missing_since > 10 {
-                handled = None;
-                tries = 0;
+        if crate::usb::port().is_none() {
+            // Beim Neustart des Boards ist der Port kurz weg; erst nach 10 s gilt es als abgesteckt
+            absent += 1;
+            if absent == 5 {
                 status("Kein Board am USB".into());
+                fails = 0;
+                sets = 0;
             }
+            done = None;
             continue;
         };
-        missing_since = 0;
-        if handled.as_deref() == Some(port.as_str()) && tries == 0 {
-            continue; // schon eingerichtet
+        absent = 0;
+        let opened = crate::usb::opens();
+        if seen != Some(opened) {
+            // Neu angesteckt, Board neu gestartet oder Pi frisch gestartet: Firmware erst starten lassen.
+            // `fails` bleibt: übernimmt ein Board die Werte nie, startet es sonst endlos neu.
+            seen = Some(opened);
+            done = None;
+            next_try = next_try.max(tokio::time::Instant::now() + Duration::from_secs(4));
         }
-        if tries >= 3 {
-            continue; // aufgegeben, bis das Board neu angesteckt wird
+        let generation = GEN.load(Ordering::SeqCst);
+        if last_gen != generation {
+            last_gen = generation; // neue Einstellungen: neue Chance
+            fails = 0;
+            sets = 0;
         }
-        tokio::time::sleep(Duration::from_secs(4)).await; // Firmware starten lassen
+        if done == Some((opened, generation)) {
+            continue;
+        }
+        if tokio::time::Instant::now() < next_try {
+            continue;
+        }
+        let backoff = |fails: u32| Duration::from_secs((10u64 << fails.min(5)).min(300));
         let info = match tokio::task::spawn_blocking(|| ask(json!({"cmd": "get"}), "info", Duration::from_secs(6))).await {
-            Ok(Ok(i)) => i,
+            Ok(Ok(i)) if i["type"] == "info" => i,
+            Ok(Ok(i)) => {
+                fails += 1;
+                next_try = tokio::time::Instant::now() + backoff(fails);
+                status(format!("Board antwortet mit Fehler: {}", i["error"].as_str().unwrap_or("?")));
+                continue;
+            }
             Ok(Err(e)) => {
-                tries += 1;
-                status(format!("Board antwortet nicht ({e}). Läuft die Firmware? Unter „Firmware flashen“ aufspielen."));
+                fails += 1;
+                next_try = tokio::time::Instant::now() + backoff(fails);
+                status(format!("Board antwortet nicht ({e}). Läuft die Firmware? Sonst unter „Firmware flashen“ aufspielen."));
                 continue;
             }
             Err(_) => continue,
@@ -246,49 +295,118 @@ pub async fn provision_loop(status: impl Fn(String) + Send + 'static, room: impl
         let (server, token) = config();
         let room = room();
         let wifi = pi_wifi().await;
-        let mut set = serde_json::Map::new();
-        if info["server"] != server.as_str() {
-            set.insert("server".into(), json!(server));
-        }
-        if !room.is_empty() && info["room"] != room.as_str() {
-            set.insert("room".into(), json!(room));
-        }
-        if !token.is_empty() && info["has_token"] != true {
-            set.insert("token".into(), json!(token));
-        }
-        if let Some((ssid, psk)) = &wifi {
-            if info["ssid"] != ssid.as_str() || info["has_pass"] != !psk.is_empty() {
-                set.insert("ssid".into(), json!(ssid));
-                if psk.is_empty() {
-                    set.insert("open".into(), json!(true));
-                } else {
-                    set.insert("pass".into(), json!(psk));
-                }
-            }
-        } else if info["ssid"].as_str().unwrap_or("").is_empty() {
-            status("Board hat kein WLAN und der Pi hängt an keinem WLAN (LAN-Kabel?). WLAN unter „Board am USB“ eintragen.".into());
-            tries = 3;
+        let set = wanted_changes(&info, &server, &token, &room, wifi.as_ref());
+        if set.is_empty() {
+            done = Some((opened, generation));
+            fails = 0;
+            sets = 0;
+            let mic = if info["mic"] == false { ", ohne Mikrofon (Start hing, siehe Board-Log)" } else { "" };
+            status(format!(
+                "Board {} (Firmware {}, Raum {}{mic}): WLAN {}, Server {}",
+                info["id"].as_str().unwrap_or("?"),
+                info["fw"].as_str().unwrap_or("?"),
+                info["room"].as_str().filter(|r| !r.is_empty()).unwrap_or("–"),
+                info["wifi_state"].as_str().unwrap_or("?"),
+                info["server_state"].as_str().unwrap_or("?")
+            ));
             continue;
         }
-        if set.is_empty() {
-            handled = Some(port);
-            tries = 0;
-            let state = format!("Board {} (Firmware {}): WLAN {}, Server {}", info["id"].as_str().unwrap_or("?"), info["fw"].as_str().unwrap_or("?"), info["wifi_state"].as_str().unwrap_or("?"), info["server_state"].as_str().unwrap_or("?"));
-            status(state);
+        if !set.contains_key("ssid") && info["ssid"].as_str().unwrap_or("").is_empty() {
+            status("Board hat kein WLAN und der Pi hängt an keinem WLAN (LAN-Kabel?). WLAN unter „Board am USB“ eintragen.".into());
+            done = Some((opened, generation)); // nicht ständig wiederholen; neuer Versuch nach einer Änderung
             continue;
         }
         let keys: Vec<String> = set.keys().filter(|k| *k != "pass" && *k != "token" && *k != "open").cloned().collect();
         status(format!("Richte das Board ein ({}) …", keys.join(", ")));
         let mut m = Value::Object(set);
         m["cmd"] = json!("set");
-        tries += 1;
+        fails += 1;
+        sets += 1;
+        next_try = tokio::time::Instant::now() + Duration::from_secs(12); // Board startet nach "set" neu
         match tokio::task::spawn_blocking(move || ask(m, "set", Duration::from_secs(8))).await {
             Ok(Ok(r)) if r["ok"] == true => status("Board eingerichtet, startet neu …".into()),
-            Ok(Ok(r)) => status(format!("Board lehnt die Einstellungen ab: {}", r["error"].as_str().unwrap_or("?"))),
-            Ok(Err(e)) => status(format!("Einrichten fehlgeschlagen: {e}")),
+            Ok(Ok(r)) => {
+                next_try = tokio::time::Instant::now() + backoff(fails);
+                status(format!("Board lehnt die Einstellungen ab: {}", r["error"].as_str().unwrap_or("?")))
+            }
+            Ok(Err(e)) => {
+                next_try = tokio::time::Instant::now() + backoff(fails);
+                status(format!("Einrichten fehlgeschlagen: {e}"))
+            }
             Err(_) => {}
         }
-        // Nach dem Neustart des Boards (neuer Anlauf) erneut prüfen; passt dann alles, ist tries wieder 0
-        handled = None;
+        if sets >= 4 {
+            // Übernimmt das Board die Werte nicht (z. B. alte Firmware), nicht endlos neu starten lassen
+            status("Board übernimmt die Einstellungen nicht. Bitte neue Firmware flashen.".into());
+            done = Some((opened, generation));
+        }
+    }
+}
+
+/// Was dem Board fehlt oder anders ist als beim Pi. Leer = alles passt.
+pub fn wanted_changes(info: &Value, server: &str, token: &str, room: &str, wifi: Option<&(String, String)>) -> serde_json::Map<String, Value> {
+    let mut set = serde_json::Map::new();
+    if info["server"] != server {
+        set.insert("server".into(), json!(server));
+    }
+    if !room.is_empty() && info["room"] != room {
+        set.insert("room".into(), json!(room));
+    }
+    if !token.is_empty() && info["has_token"] != true {
+        set.insert("token".into(), json!(token));
+    }
+    if let Some((ssid, psk)) = wifi {
+        if !ssid.is_empty() && (info["ssid"] != ssid.as_str() || info["has_pass"] != !psk.is_empty()) {
+            set.insert("ssid".into(), json!(ssid));
+            if psk.is_empty() {
+                set.insert("open".into(), json!(true));
+            } else {
+                set.insert("pass".into(), json!(psk));
+            }
+        }
+    }
+    // "set" verlangt WLAN und Server zusammen: fehlt eins, den Stand des Boards mitschicken
+    if !set.is_empty() && !set.contains_key("ssid") {
+        if let Some(s) = info["ssid"].as_str().filter(|s| !s.is_empty()) {
+            set.insert("ssid".into(), json!(s));
+        }
+    }
+    if !set.is_empty() && !set.contains_key("server") {
+        set.insert("server".into(), json!(server));
+    }
+    set
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_keeps_nvs() {
+        let mut full = vec![0xFFu8; 0x40000];
+        full[0] = 0xE9;
+        full[0x8000] = 0xAA;
+        full[0x8001] = 0x50;
+        full[0x20000] = 0xE9;
+        full[0x30001] = 0x12;
+        let parts = split_keep_nvs(&full).unwrap();
+        assert_eq!(parts[0].0, 0xF000);
+        assert_eq!(parts[0].1.len(), 0x30004 - 0xF000);
+        assert_eq!(parts[1].0, 0);
+        assert_eq!(parts[1].1.len(), 0x9000);
+        full[0x9100] = 0;
+        assert!(split_keep_nvs(&full).is_err());
+    }
+
+    #[test]
+    fn changes() {
+        let info = json!({"ssid": "Netz", "has_pass": true, "server": "wss://a/b", "has_token": true, "room": ""});
+        let wifi = ("Netz".to_string(), "geheim".to_string());
+        let c = wanted_changes(&info, "wss://a/b", "t", "simon", Some(&wifi));
+        assert_eq!(c.get("room").unwrap(), "simon");
+        assert_eq!(c.get("ssid").unwrap(), "Netz"); // mitgeschickt, sonst lehnt das Board ab
+        assert!(!c.contains_key("pass")); // Passwort bleibt auf dem Board
+        let info = json!({"ssid": "Netz", "has_pass": true, "server": "wss://a/b", "has_token": true, "room": "simon"});
+        assert!(wanted_changes(&info, "wss://a/b", "t", "simon", Some(&wifi)).is_empty());
     }
 }

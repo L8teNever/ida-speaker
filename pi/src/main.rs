@@ -1,9 +1,11 @@
 //! pi-station: Verwaltungsseite (Port 8081, ohne PIN) und Display (direkt in den Framebuffer, ohne Browser).
-//! Version 0.1: Status, WLAN, ida-connect koppeln, Board lesen/einstellen/flashen, Display-Test.
+//! Status, WLAN (mit Wächter), ida-connect koppeln, Board lesen/einstellen/flashen/automatisch einrichten,
+//! Display mit dem echten Zustand des LED-Rings (kommt ab Firmware 0.5 per USB vom Board).
 
 mod board;
 mod screen;
 mod sys;
+mod usb;
 
 use axum::{
     Json, Router,
@@ -15,15 +17,29 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ADMIN_HTML: &str = include_str!("../web/admin.html");
 
+/// Was das Display zeigen soll (vom Board oder von Hand zum Testen)
+#[derive(Clone)]
+struct Shown {
+    /// idle, listening, speech, thinking, talking, ringing, muted, connecting, offline, setup
+    mode: String,
+    /// Timer: Ende und ganze Dauer in Sekunden
+    timer: Option<(Instant, u32)>,
+    /// Helligkeit 1..100 (Nachtmodus vom Server); None = nach Uhrzeit
+    level: Option<u32>,
+    /// gilt bis (Board: Herzschlag alle 5 s, Test von Hand: 30 s)
+    until: Instant,
+}
+
 #[derive(Default)]
 struct Inner {
-    /// Zustand, den das Display zeigt (idle, listening, thinking, talking, ringing, muted, connecting, offline)
-    display: String,
-    timer: Option<(u32, u32)>,
+    /// Zustand des Rings, wie ihn das Board meldet
+    ring: Option<Shown>,
+    /// Test von der Verwaltungsseite, hat Vorrang
+    manual: Option<Shown>,
     job: Vec<String>,
     job_running: bool,
     room: String,
@@ -49,7 +65,7 @@ fn html(s: &'static str) -> Response {
 async fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let room = std::fs::read_to_string("/etc/ida/room").unwrap_or_default().trim().to_string();
-    let app: App = Arc::new(Mutex::new(Inner { display: "idle".into(), room, ..Default::default() }));
+    let app: App = Arc::new(Mutex::new(Inner { room, ..Default::default() }));
 
     let admin = Router::new()
         .route("/", get(|| async { html(ADMIN_HTML) }))
@@ -60,6 +76,8 @@ async fn main() {
         .route("/api/board", get(board_get))
         .route("/api/board/set", post(board_set))
         .route("/api/board/config", get(board_cfg_get).post(board_cfg_set))
+        .route("/api/board/log", get(board_log))
+        .route("/api/board/reboot", post(board_reboot))
         .route("/api/update", post(self_update))
         .route("/api/firmware", get(fw_list))
         .route("/api/firmware/flash", post(fw_flash))
@@ -70,7 +88,14 @@ async fn main() {
         .with_state(app.clone());
     let a = tokio::net::TcpListener::bind("0.0.0.0:8081").await.expect("Port 8081");
     tracing::info!("Verwaltung :8081");
-    tokio::spawn(sys::install_wifi_keep());
+    tokio::spawn(async {
+        sys::install_system().await;
+        sys::wifi_watchdog().await;
+    });
+    {
+        let a = app.clone();
+        usb::spawn(board::find_port, move |v| on_ring(&a, v));
+    }
     spawn_display(app.clone());
     tokio::spawn(hint_loop(app.clone()));
     {
@@ -78,6 +103,24 @@ async fn main() {
         tokio::spawn(board::provision_loop(move |m| a1.lock().unwrap().board_msg = m, move || a2.lock().unwrap().room.clone()));
     }
     axum::serve(a, admin).await.unwrap();
+}
+
+/// Ring-Ereignis vom Board: {"type":"ring","mode":…,"level":…,"timer_left_ms":…,"timer_total_ms":…}
+fn on_ring(app: &App, v: &Value) {
+    let mode = v["mode"].as_str().unwrap_or("idle").to_string();
+    let left = v["timer_left_ms"].as_u64().unwrap_or(0);
+    let total = v["timer_total_ms"].as_u64().unwrap_or(0).max(left);
+    let now = Instant::now();
+    let timer = (left > 0).then(|| (now + Duration::from_millis(left), (total / 1000).max(1) as u32));
+    let level = v["level"].as_u64().map(|l| l.clamp(1, 100) as u32);
+    // Setup meldet das Board nur einmal (es wartet dann im Hotspot); alles andere alle 5 s
+    let keep = if mode == "setup" { 3600 } else { 15 };
+    app.lock().unwrap().ring = Some(Shown { mode, timer, level, until: now + Duration::from_secs(keep) });
+}
+
+/// Was jetzt gezeigt wird: Test von Hand vor Board; ohne frische Meldung vom Board nur die Uhr.
+fn shown(a: &Inner, now: Instant) -> Option<Shown> {
+    a.manual.clone().filter(|m| m.until > now).or_else(|| a.ring.clone().filter(|r| r.until > now && usb::port().is_some()))
 }
 
 /// Display in eigenem Thread: Uhr, Rand-Leuchten. Läuft ohne Framebuffer (z. B. am PC) einfach nicht.
@@ -95,21 +138,32 @@ fn spawn_display(app: App) {
         };
         screen::Fb::graphics_mode();
         let mut r = screen::Renderer::new(fb.w, fb.h);
-        let start = std::time::Instant::now();
+        let mut backlight = screen::Backlight::find();
+        let start = Instant::now();
         let mut was_animating = true;
         let mut dirty = true;
         loop {
+            let now = Instant::now();
             let t = start.elapsed().as_millis() as u64;
-            let (mode, timer, hint) = {
+            let (cur, hint) = {
                 let a = app.lock().unwrap();
-                (screen::Mode::parse(&a.display), a.timer, a.hint.clone())
+                (shown(&a, now), a.hint.clone())
             };
+            let mode = screen::Mode::parse(cur.as_ref().map(|c| c.mode.as_str()).unwrap_or("idle"));
+            let timer = cur.as_ref().and_then(|c| c.timer).and_then(|(end, total)| {
+                let left = end.saturating_duration_since(now).as_secs_f32().ceil() as u32;
+                (left > 0).then_some((left, total.max(left)))
+            });
             let (hhmm, hour) = screen::local_hhmm();
-            dirty |= r.set_clock(&hhmm, &hint);
+            let night = !(7..22).contains(&hour);
+            // Helligkeit: vom Server (über das Board), sonst Nachtmodus 22–7 Uhr mit 10 %
+            let level = cur.as_ref().and_then(|c| c.level).unwrap_or(if night { 10 } else { 100 });
+            if let Some(b) = backlight.as_mut() {
+                b.set(if level <= 30 || night { 12 } else { 100 });
+            }
+            dirty |= r.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 });
             let animating = mode != screen::Mode::Idle || timer.is_some();
             if animating || was_animating {
-                // Nachtmodus: 22–7 Uhr nur 10 % Helligkeit (später kommt der Wert vom Server)
-                let level = if !(7..22).contains(&hour) { 10 } else { 100 };
                 r.glow(mode, t, level, timer);
                 dirty = true;
             }
@@ -123,20 +177,12 @@ fn spawn_display(app: App) {
     });
 }
 
-/// Hinweiszeile: in den ersten 10 Minuten oder ohne WLAN steht die Adresse der Verwaltungsseite unter der Uhr.
+/// Hinweiszeile unter der Uhr: nur wenn etwas fehlt (kein Netzwerk), sonst steht dort nichts.
 async fn hint_loop(app: App) {
     loop {
         let st = sys::status("").await;
         let ip = st["ip"][0].as_str().unwrap_or("").to_string();
-        let wifi = st["wifi"]["ssid"].is_string();
-        let young = st["uptime_s"].as_u64().unwrap_or(0) < 600;
-        let hint = if ip.is_empty() {
-            "Kein Netzwerk – WLAN einrichten".to_string()
-        } else if young || !wifi {
-            format!("http://{ip}:8081")
-        } else {
-            String::new()
-        };
+        let hint = if ip.is_empty() { "Kein Netzwerk · WLAN einrichten".to_string() } else { String::new() };
         app.lock().unwrap().hint = hint;
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
@@ -145,7 +191,10 @@ async fn hint_loop(app: App) {
 async fn status(State(app): State<App>) -> Json<Value> {
     let room = app.lock().unwrap().room.clone();
     let mut v = sys::status(&room).await;
-    v["board_port"] = json!(board::find_port());
+    v["board_port"] = json!(usb::port().or_else(board::find_port));
+    v["board_silent_s"] = json!(usb::silent_ms().map(|m| m / 1000));
+    let shown = shown(&app.lock().unwrap(), Instant::now());
+    v["display"] = json!(shown.map(|s| s.mode).unwrap_or_else(|| "idle".into()));
     v["board_msg"] = json!(app.lock().unwrap().board_msg.clone());
     Json(v)
 }
@@ -165,6 +214,18 @@ struct BoardCfg {
 async fn board_cfg_set(Json(c): Json<BoardCfg>) -> Res {
     board::save_config(&c.server, &c.token).map_err(bad)?;
     Ok(Json(json!({"ok": true})))
+}
+
+async fn board_log() -> Json<Value> {
+    Json(json!({"lines": usb::log_lines()}))
+}
+
+async fn board_reboot() -> Res {
+    tokio::task::spawn_blocking(|| board::ask(json!({"cmd": "reboot"}), "reboot", Duration::from_secs(4)))
+        .await
+        .map_err(|e| bad(e.to_string()))?
+        .map(Json)
+        .map_err(bad)
 }
 
 /// Neues pi-station aus dem Release holen und neu starten (ohne neue SD-Karte).
@@ -272,7 +333,10 @@ async fn job(State(app): State<App>) -> Json<Value> {
 
 async fn display_get(State(app): State<App>) -> Json<Value> {
     let a = app.lock().unwrap();
-    Json(json!({"state": a.display, "timer": a.timer.map(|(l, t)| json!({"left": l, "total": t})), "room": a.room}))
+    let now = Instant::now();
+    let cur = shown(&a, now);
+    let timer = cur.as_ref().and_then(|c| c.timer).map(|(end, total)| json!({"left": end.saturating_duration_since(now).as_secs(), "total": total}));
+    Json(json!({"state": cur.as_ref().map(|c| c.mode.clone()).unwrap_or_else(|| "idle".into()), "timer": timer, "from_board": a.ring.as_ref().is_some_and(|r| r.until > now), "room": a.room}))
 }
 
 #[derive(Deserialize)]
@@ -280,11 +344,16 @@ struct DisplaySet {
     state: String,
     timer: Option<(u32, u32)>,
 }
-/// Zum Testen: Zustand von Hand setzen (später kommt er vom Board/Server).
+/// Zum Testen: Zustand von Hand setzen, gilt 30 s (danach wieder der Zustand vom Board). "auto" beendet den Test.
 async fn display_set(State(app): State<App>, Json(d): Json<DisplaySet>) -> Json<Value> {
     let mut a = app.lock().unwrap();
-    a.display = d.state;
-    a.timer = d.timer;
+    let now = Instant::now();
+    a.manual = (d.state != "auto").then(|| Shown {
+        mode: d.state,
+        timer: d.timer.filter(|(l, _)| *l > 0).map(|(l, t)| (now + Duration::from_secs(l as u64), t.max(l))),
+        level: None,
+        until: now + Duration::from_secs(30),
+    });
     Json(json!({"ok": true}))
 }
 
@@ -297,6 +366,7 @@ async fn room_set(State(app): State<App>, Json(r): Json<Room>) -> Res {
     let _ = std::fs::create_dir_all("/etc/ida");
     std::fs::write("/etc/ida/room", &room).map_err(|e| bad(e.to_string()))?;
     app.lock().unwrap().room = room;
+    board::reprovision(); // das Board bekommt den neuen Raum
     Ok(Json(json!({"ok": true})))
 }
 

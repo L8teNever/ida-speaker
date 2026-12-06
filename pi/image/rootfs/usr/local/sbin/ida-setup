@@ -28,9 +28,9 @@ fi
 if [ -n "$SSID" ]; then
   nmcli con delete ida-wlan >/dev/null 2>&1 || true
   if [ -n "$PASS" ]; then
-    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$SSID" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" connection.autoconnect yes >/dev/null
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$SSID" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" connection.autoconnect yes connection.autoconnect-retries 0 802-11-wireless.powersave 2 >/dev/null
   else
-    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$SSID" connection.autoconnect yes >/dev/null
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$SSID" connection.autoconnect yes connection.autoconnect-retries 0 802-11-wireless.powersave 2 >/dev/null
   fi
   nmcli con up ida-wlan >/dev/null 2>&1 || true
 fi

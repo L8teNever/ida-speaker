@@ -149,3 +149,21 @@ Wenn es hakt, zuerst hier schauen (serieller Monitor, `idf.py monitor`):
   `CONNECTED`-Ereignis in `link.c` gesendet).
 - Klingt das gestreamte Mikrofon schlecht, liegt es evtl. daran, dass schon bei `WAKENET_DETECTED` gestreamt wird
   statt erst nach `WAKENET_CHANNEL_VERIFIED` (`wake_wakenet.c`).
+
+## Einstellungen und Zustand per USB (Zeilenprotokoll)
+
+Über das USB-Kabel (USB-Serial-JTAG, 115200) versteht das Board JSON-Zeilen (`firmware/main/usbcfg.c`):
+`{"cmd":"get"}`, `{"cmd":"scan"}`, `{"cmd":"set",…}` und `{"cmd":"reboot"}`. Antworten kommen als Zeile `IDA:{json}`,
+alles andere auf der Leitung sind Logs.
+
+Ab Firmware 0.5 meldet das Board von sich aus den Zustand des LED-Rings, bei jeder Änderung und alle 5 s:
+
+```
+IDA:{"type":"ring","mode":"thinking","level":100,"volume":70,"timer_left_ms":0,"timer_total_ms":0}
+```
+
+`mode` ist `idle`, `listening`, `speech`, `thinking`, `talking`, `ringing`, `muted`, `connecting`, `offline`, `volume`
+oder `setup`; `level` ist die Ring-Helligkeit (Nachtmodus). Die IDA Station (`pi/`) zeigt damit dasselbe auf dem Display.
+
+Start-Wächter: Hängt das Anlegen der Mikrofon-Kette (esp-sr) länger als 25 s, startet das Board neu; nach zwei Hängern in
+Folge startet es einmal ohne Mikrofon (nur Tasten), damit WLAN und Server trotzdem laufen.

@@ -104,23 +104,133 @@ pub async fn wifi_connect(ssid: &str, pass: &str) -> Result<String, String> {
     r
 }
 
-const WIFI_KEEP: &str = include_str!("../image/rootfs/usr/local/sbin/ida-wifi-keep");
-const WIFI_KEEP_UNIT: &str = include_str!("../image/rootfs/etc/systemd/system/ida-wifi-keep.service");
+/// Datei nur für root lesbar schreiben (Passwörter, Schlüssel), danach sync.
+pub fn write_secret(path: &str, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = format!("{path}.tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).map_err(|e| format!("{tmp}: {e}"))?;
+    f.write_all(content.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    unsafe { libc::sync() };
+    Ok(())
+}
 
-/// Auch auf schon laufenden Stationen (Selbst-Update): WLAN-Sicherung installieren, aktivieren und einmal laufen lassen.
-pub async fn install_wifi_keep() {
+/// Systemdateien, die zur Station gehören. Stehen auch im Image (image/rootfs); hier landen sie zusätzlich auf schon
+/// laufenden Stationen (nach dem Selbst-Update), ohne neue SD-Karte.
+const SYSTEM_FILES: &[(&str, &str, u32)] = &[
+    ("/usr/local/sbin/ida-wifi-keep", include_str!("../image/rootfs/usr/local/sbin/ida-wifi-keep"), 0o755),
+    ("/etc/systemd/system/ida-wifi-keep.service", include_str!("../image/rootfs/etc/systemd/system/ida-wifi-keep.service"), 0o644),
+    ("/etc/NetworkManager/conf.d/ida-wifi.conf", include_str!("../image/rootfs/etc/NetworkManager/conf.d/ida-wifi.conf"), 0o644),
+    ("/etc/systemd/journald.conf.d/ida.conf", include_str!("../image/rootfs/etc/systemd/journald.conf.d/ida.conf"), 0o644),
+];
+
+/// Fehlende oder veraltete Systemdateien schreiben und die betroffenen Dienste anstoßen. Danach: WLAN-Profile
+/// geben nie auf (autoconnect-retries 0), Stromsparen aus, WLAN-Zugang gesichert.
+pub async fn install_system() {
     use std::os::unix::fs::PermissionsExt;
-    let (sh, unit) = ("/usr/local/sbin/ida-wifi-keep", "/etc/systemd/system/ida-wifi-keep.service");
-    if std::fs::read_to_string(sh).ok().as_deref() == Some(WIFI_KEEP) && std::fs::metadata(unit).is_ok() {
-        return;
+    let mut changed = Vec::new();
+    for (path, content, mode) in SYSTEM_FILES {
+        if std::fs::read_to_string(path).ok().as_deref() == Some(*content) {
+            continue;
+        }
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::write(path, content) {
+            Ok(()) => {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode));
+                changed.push(*path);
+            }
+            Err(e) => tracing::warn!("{path}: {e}"),
+        }
     }
-    if std::fs::write(sh, WIFI_KEEP).is_err() || std::fs::write(unit, WIFI_KEEP_UNIT).is_err() {
-        return;
+    if !changed.is_empty() {
+        tracing::info!("Systemdateien aktualisiert: {}", changed.join(", "));
+        let _ = run("systemctl", &["daemon-reload"]).await;
+        let _ = run("systemctl", &["enable", "ida-wifi-keep.service"]).await;
     }
-    let _ = std::fs::set_permissions(sh, std::fs::Permissions::from_mode(0o755));
-    let _ = run("systemctl", &["daemon-reload"]).await;
-    let _ = run("systemctl", &["enable", "ida-wifi-keep.service"]).await;
-    let _ = run(sh, &[]).await;
+    if changed.iter().any(|p| p.contains("journald")) {
+        let _ = std::fs::create_dir_all("/var/log/journal");
+        let _ = run("systemd-tmpfiles", &["--create", "--prefix", "/var/log/journal"]).await;
+        let _ = run("systemctl", &["restart", "systemd-journald"]).await;
+        let _ = run("journalctl", &["--flush"]).await;
+    }
+    if changed.iter().any(|p| p.contains("NetworkManager")) {
+        // Neu laden, ohne die Verbindung zu trennen (gilt beim nächsten Verbinden)
+        let _ = run("nmcli", &["general", "reload", "conf"]).await;
+    }
+    let _ = run("iw", &["dev", "wlan0", "set", "power_save", "off"]).await;
+    for name in wifi_profiles().await {
+        let _ = run("nmcli", &["con", "modify", &name, "connection.autoconnect", "yes", "connection.autoconnect-retries", "0", "802-11-wireless.powersave", "2"]).await;
+    }
+    let _ = run("/usr/local/sbin/ida-wifi-keep", &[]).await;
+}
+
+/// Namen aller gespeicherten WLAN-Profile
+async fn wifi_profiles() -> Vec<String> {
+    run("nmcli", &["-t", "-f", "NAME,TYPE", "con", "show"])
+        .await
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_suffix(":802-11-wireless"))
+        .map(|n| n.replace("\\:", ":"))
+        .collect()
+}
+
+/// Ist der Pi im Netz (WLAN oder Kabel)?
+async fn online() -> bool {
+    run("nmcli", &["-t", "-f", "TYPE,STATE", "dev"])
+        .await
+        .unwrap_or_default()
+        .lines()
+        .any(|l| (l.starts_with("wifi:") || l.starts_with("ethernet:")) && l.ends_with(":connected"))
+}
+
+/// Wächter: Ohne Netz baut er die Verbindung selbst wieder auf, statt zu warten, bis jemand den Pi neu startet.
+/// Nach 1 Min.: Profil neu verbinden (fehlt es, aus der Sicherung wiederherstellen). Nach 5 Min.: WLAN aus und an.
+/// Nach 10 Min.: NetworkManager neu starten. Danach von vorn.
+pub async fn wifi_watchdog() {
+    let mut down_since: Option<std::time::Instant> = None;
+    let mut step = 0u8;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        if online().await {
+            if down_since.take().is_some() {
+                tracing::info!("Netz wieder da");
+                let _ = run("/usr/local/sbin/ida-wifi-keep", &["save"]).await;
+            }
+            step = 0;
+            continue;
+        }
+        let since = *down_since.get_or_insert_with(std::time::Instant::now);
+        let mins = since.elapsed().as_secs() / 60;
+        if mins >= 1 && step == 0 {
+            step = 1;
+            let profiles = wifi_profiles().await;
+            tracing::warn!("Kein Netz seit 1 Min., verbinde neu ({} WLAN-Profile)", profiles.len());
+            if profiles.is_empty() {
+                let _ = run("/usr/local/sbin/ida-wifi-keep", &[]).await;
+            }
+            for p in profiles {
+                if run("nmcli", &["con", "up", &p]).await.is_ok() {
+                    break;
+                }
+            }
+        } else if mins >= 5 && step == 1 {
+            step = 2;
+            tracing::warn!("Kein Netz seit 5 Min., WLAN aus und an");
+            let _ = run("nmcli", &["radio", "wifi", "off"]).await;
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let _ = run("rfkill", &["unblock", "wifi"]).await;
+            let _ = run("nmcli", &["radio", "wifi", "on"]).await;
+        } else if mins >= 10 && step == 2 {
+            tracing::warn!("Kein Netz seit 10 Min., starte NetworkManager neu");
+            let _ = run("systemctl", &["restart", "NetworkManager"]).await;
+            down_since = None;
+            step = 0;
+        }
+    }
 }
 
 // ---- ida-connect ----

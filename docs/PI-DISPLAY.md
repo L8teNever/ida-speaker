@@ -42,6 +42,18 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 - **Imager:** `rpi-imager --repo …/pi-latest/os-list.json` zeigt „IDA Station“ mit WLAN-Einstellungen.
 - Später: USB-Rahmenprotokoll, Gateway, Hotspot, IDA-Einbindung (wie in den Phasen unten).
 
+## Stand pi-station 0.3 / Firmware 0.5 (2026-12-06)
+
+- Das Board bleibt im eigenen WLAN (kein USB-Audio, kein Gateway). Über USB laufen nur Einstellungen, Logs und der
+  Ring-Zustand (`IDA:{"type":"ring",…}`, siehe `firmware/README.md`). Das Display zeigt damit dasselbe wie der Ring.
+- Der USB-Port gehört in `pi-station` einem Thread (`pi/src/usb.rs`): liest ständig, verteilt Antworten und Ereignisse,
+  hält die letzten 300 Log-Zeilen des Boards (Verwaltungsseite „Board-Log“) und gibt den Port zum Flashen frei.
+- Flashen schreibt immer das ganze Image, normal ohne den NVS-Bereich (0x9000–0xF000): WLAN, Server und Raum bleiben.
+  „Alles neu“ schreibt auch den NVS (ohne `erase-flash`, das lief am Pi in einen Timeout).
+- Automatisches Einrichten: erneut nach jeder Änderung von Raum/Server/Schlüssel und nach dem Flashen, mit Pausen statt Aufgeben.
+- WLAN: Stromsparen aus, Profile geben nie auf, Wächter verbindet selbst neu; das Systemlog bleibt über Neustarts erhalten.
+- Uhr: Google Sans Flex (gerundet, kräftig), Hinweiszeile nur ohne Netzwerk, Hintergrundbeleuchtung nachts gedimmt.
+
 ## Phase 0: Klären, bevor Code entsteht
 
 Alles hier ist Lesen oder kleines Testen, nichts Dauerhaftes.

@@ -14,6 +14,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "audio_in.h"
 #include "link.h"
 #include "net.h"
 #include "settings.h"
@@ -30,6 +31,20 @@ static void reply(cJSON *o)
         printf("\nIDA:%s\n", txt);
         fflush(stdout);
         cJSON_free(txt);
+    }
+}
+
+static bool s_ready; // Treiber installiert
+
+void usbcfg_event(const char *json)
+{
+    if (!s_ready || !json) {
+        return;
+    }
+    char buf[400];
+    int n = snprintf(buf, sizeof(buf), "\nIDA:%s\n", json);
+    if (n > 0 && n < (int)sizeof(buf)) {
+        usb_serial_jtag_write_bytes(buf, n, 0); // nicht warten: ohne Host läuft der Puffer voll
     }
 }
 
@@ -71,6 +86,7 @@ static void cmd_get(void)
         }
     }
     cJSON_AddBoolToObject(o, "server_ok", link_connected());
+    cJSON_AddBoolToObject(o, "mic", audio_in_running());
     static const char *const NET[] = {"ok", "verbindet", "nicht gefunden", "Passwort falsch"};
     static const char *const LINK[] = {"ok", "verbindet", "nicht erreichbar", "lässt nicht rein", "Speicher voll"};
     cJSON_AddStringToObject(o, "wifi_state", NET[net_problem()]);
@@ -188,6 +204,10 @@ static void handle_line(char *line)
         cmd_scan();
     } else if (strcmp(cmd, "set") == 0) {
         cmd_set(m);
+    } else if (strcmp(cmd, "reboot") == 0) {
+        reply_simple("reboot", true, NULL);
+        vTaskDelay(pdMS_TO_TICKS(300));
+        esp_restart();
     } else {
         reply_simple("error", false, "unbekannter Befehl");
     }
@@ -230,5 +250,6 @@ void usbcfg_start(void)
     }
     // Logs und Antworten laufen dann über den Treiber (gepuffert, blockiert nicht ohne Host)
     usb_serial_jtag_vfs_use_driver();
+    s_ready = true;
     xTaskCreate(usbcfg_task, "usbcfg", 6144, NULL, 3, NULL);
 }

@@ -251,6 +251,11 @@ void board_led_dim(int percent)
     s_led_pct = percent < 1 ? 1 : (percent > 100 ? 100 : percent);
 }
 
+int board_led_level(void)
+{
+    return s_led_pct;
+}
+
 void board_led_set(int index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (s_led && index >= 0 && index < BOARD_LED_COUNT) {

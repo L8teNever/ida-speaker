@@ -33,7 +33,7 @@
 
 <section><h2>Board am USB</h2>
   <div id="board" class="mut">…</div>
-  <div class="row"><button class="g" onclick="boardGet()">Einstellungen lesen</button></div>
+  <div class="row"><button class="g" onclick="boardGet()">Einstellungen lesen</button><button class="g" onclick="boardReboot()">Board neu starten</button></div>
   <input id="b_ssid" placeholder="WLAN-Name des Boards"><input id="b_pass" type="password" placeholder="WLAN-Passwort (leer = unverändert)">
   <input id="b_server" placeholder="Server, z. B. ws://192.168.1.10:8080/board"><input id="b_room" placeholder="Raum">
   <input id="b_token" type="password" placeholder="Schlüssel (leer = unverändert)">
@@ -49,14 +49,20 @@
 <section><h2>Firmware flashen</h2>
   <p class="mut">Nur auf Knopfdruck. Das Board muss am USB hängen. Nichts passiert von allein.</p>
   <div class="row"><select id="fw"></select><button class="g" onclick="fwList()">Aktualisieren</button></div>
-  <label class="mut"><input type="checkbox" id="erase" style="width:auto"> Alles neu (löscht auch WLAN, Server, Raum; schreibt auch Bootloader und Wake-Word-Modell)</label><br>
+  <p class="mut">Es wird immer das ganze Image geschrieben (Bootloader, Partitionen, Programm, Wake-Word-Modell). WLAN, Server und Raum bleiben erhalten.</p>
+  <label class="mut"><input type="checkbox" id="erase" style="width:auto"> Alles neu (löscht auch WLAN, Server und Raum; der Pi richtet das Board danach neu ein)</label><br>
   <button onclick="flash()">Flashen</button>
   <pre id="job" hidden></pre>
 </section>
 
+<section><h2>Board-Log</h2>
+  <div class="row"><button class="g" onclick="blog()">Log laden</button></div>
+  <pre id="blog" hidden></pre>
+</section>
+
 <section><h2>Display testen</h2>
   <div class="row" id="dtest"></div>
-  <p class="mut">Setzt den Zustand des Displays von Hand, bis das Board ihn liefert.</p>
+  <p class="mut">Zeigt einen Zustand für 30 Sekunden. Danach (oder mit „auto“) zeigt das Display wieder den Ring des Boards (ab Firmware 0.5).</p>
 </section>
 
 <section><h2>Pi</h2>
@@ -68,19 +74,22 @@
 <script>
 const $=id=>document.getElementById(id);
 async function api(p,m='GET',b){const r=await fetch(p,{method:m,headers:{'content-type':'application/json'},body:b?JSON.stringify(b):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j;}
+const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const say=(id,t,bad)=>{$(id).textContent=t;$(id).className=bad?'bad':'ok'};
 async function status(){try{const s=await api('/api/status');$('ver').textContent='v'+s.version;
   const rows=[['Raum',s.room||'–'],['Name',s.hostname],['IP',(s.ip||[]).join(', ')],['WLAN',s.wifi.ssid?`${s.wifi.ssid} (${s.wifi.signal} %)`:'nicht verbunden'],
    ['Temperatur',s.temp_c!=null?s.temp_c.toFixed(1)+' °C':'–'],['Strom',s.power?(s.power.undervoltage?'⚠ Unterspannung jetzt':s.power.undervoltage_seen?'Unterspannung seit Start':'ok'):'–'],
-   ['Laufzeit',Math.floor(s.uptime_s/3600)+' h '+Math.floor(s.uptime_s%3600/60)+' min'],['Board am USB',s.board_port||'nicht gefunden'],['Board',s.board_msg||'–']];
-  $('st').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+   ['Laufzeit',Math.floor(s.uptime_s/3600)+' h '+Math.floor(s.uptime_s%3600/60)+' min'],['Board am USB',s.board_port||'nicht gefunden'],['Board',s.board_msg||'–'],['Display',s.display||'–']];
+  $('st').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('');
   const c=s.connect;$('cstate').innerHTML=c.installed?(c.running?'ida-connect läuft. ':'ida-connect gestoppt. ')+`Lokale Seite: Port ${c.port}`+(c.pin?`, PIN <b>${c.pin}</b>`:''):'ida-connect ist nicht installiert.';
   if(!$('room').value)$('room').value=s.room||'';}catch(e){$('st').innerHTML='<tr><td>Fehler</td><td class="bad">'+e.message+'</td></tr>'}}
-async function scan(){$('ssid').innerHTML='<option>suche …</option>';try{const n=await api('/api/wifi/scan');$('ssid').innerHTML=n.map(x=>`<option value="${x.ssid.replace(/"/g,'&quot;')}">${x.ssid} (${x.signal} %${x.secure?'':', offen'})</option>`).join('')||'<option>nichts gefunden</option>'}catch(e){$('ssid').innerHTML='<option>'+e.message+'</option>'}}
+async function scan(){$('ssid').innerHTML='<option>suche …</option>';try{const n=await api('/api/wifi/scan');$('ssid').innerHTML=n.map(x=>`<option value="${esc(x.ssid)}">${esc(x.ssid)} (${x.signal} %${x.secure?'':', offen'})</option>`).join('')||'<option>nichts gefunden</option>'}catch(e){$('ssid').innerHTML='<option>'+e.message+'</option>'}}
 async function wifi(){say('wmsg','verbinde …');try{const r=await api('/api/wifi/connect','POST',{ssid:$('ssid').value,pass:$('wpass').value});say('wmsg',r.msg||'ok');status()}catch(e){say('wmsg',e.message,1)}}
 async function pair(){say('pmsg','koppele …');try{const r=await api('/api/connect/pair','POST',{server:$('hserver').value,code:$('hcode').value});say('pmsg',r.msg);setTimeout(status,3000)}catch(e){say('pmsg',e.message,1)}}
-async function boardGet(){$('board').textContent='frage das Board …';try{const b=await api('/api/board');$('board').innerHTML=`ID ${b.id}, Firmware ${b.fw}, WLAN ${b.wifi_state}, Server ${b.server_state}${b.server_error?' ('+b.server_error+')':''}`;
+async function boardGet(){$('board').textContent='frage das Board …';try{const b=await api('/api/board');$('board').innerHTML=esc(`ID ${b.id}, Firmware ${b.fw}, Raum ${b.room||'–'}, WLAN ${b.wifi_state}${b.ip?' ('+b.ip+')':''}, Server ${b.server_state}${b.server_error?' ('+b.server_error+')':''}`);
   $('b_ssid').value=b.ssid||'';$('b_server').value=b.server||'';$('b_room').value=b.room||'';}catch(e){$('board').innerHTML='<span class="bad">'+e.message+'</span>'}}
+async function boardReboot(){try{await api('/api/board/reboot','POST');say('bmsg','Board startet neu')}catch(e){say('bmsg',e.message,1)}}
+async function blog(){try{const j=await api('/api/board/log');$('blog').hidden=false;$('blog').textContent=j.lines.join('\n')||'(noch nichts)';$('blog').scrollTop=1e9}catch(e){alert(e.message)}}
 async function boardSet(){say('bmsg','speichere …');try{const r=await api('/api/board/set','POST',{ssid:$('b_ssid').value,pass:$('b_pass').value,server:$('b_server').value,room:$('b_room').value,token:$('b_token').value});say('bmsg',r.ok?'gespeichert, Board startet neu':(r.error||'Fehler'),!r.ok)}catch(e){say('bmsg',e.message,1)}}
 async function fwList(){try{const l=await api('/api/firmware');$('fw').innerHTML=l.map(r=>`<option value="${r.tag}">${r.version} (${(r.date||'').slice(0,10)})</option>`).join('')||'<option value="">keine Version gefunden</option>'}catch(e){$('fw').innerHTML='<option value="">'+e.message+'</option>'}}
 async function flash(){const t=$('fw').value;if(!t||!confirm('Firmware '+t+' jetzt auf das Board flashen?'))return;try{await api('/api/firmware/flash','POST',{tag:t,erase:$('erase').checked});poll()}catch(e){alert(e.message)}}
@@ -89,7 +98,7 @@ async function cfgGet(){try{const c=await api('/api/board/config');$('c_server')
 async function cfgSet(){try{await api('/api/board/config','POST',{server:$('c_server').value,token:$('c_token').value});$('c_token').value='';say('cmsg','gespeichert');cfgGet()}catch(e){say('cmsg',e.message,1)}}
 async function upd(){if(!confirm('pi-station aus dem Release aktualisieren?'))return;say('umsg','lade …');try{const r=await api('/api/update','POST');say('umsg',r.msg);setTimeout(()=>location.reload(),6000)}catch(e){say('umsg',e.message,1)}}
 async function room(){await api('/api/room','POST',{room:$('room').value});status()}
-const states=['idle','connecting','listening','speech','thinking','talking','ringing','muted','offline'];
+const states=['auto','idle','connecting','listening','speech','thinking','talking','ringing','muted','offline'];
 $('dtest').innerHTML=states.map(s=>`<button class="g" onclick="api('/api/display','POST',{state:'${s}'})">${s}</button>`).join('')+`<button class="g" onclick="api('/api/display','POST',{state:'idle',timer:[40,60]})">timer</button>`;
 status();scan();fwList();boardGet();cfgGet();setInterval(status,15000);
 </script></body></html>

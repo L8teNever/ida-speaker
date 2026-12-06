@@ -39,3 +39,4 @@ void board_led_set(int index, uint8_t r, uint8_t g, uint8_t b);
 void board_led_show(void);
 // Helligkeit aller LEDs in Prozent (1–100), gilt ab dem nächsten board_led_set/fill; nachts vom Server gesetzt.
 void board_led_dim(int percent);
+int board_led_level(void); // aktuelle Helligkeit in Prozent (für das Display am Pi)

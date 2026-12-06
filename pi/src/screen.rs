@@ -1,9 +1,12 @@
 //! Display ohne Browser: zeichnet die Uhr und das Rand-Leuchten selbst in den Framebuffer (/dev/fb0, KMS-Emulation).
 //! Farben und Takte folgen dem LED-Ring der Firmware (firmware/main/main.c).
+//! Uhr im Stil von Android (Material 3 Expressive): Google Sans Flex, gerundet und kräftig, weiß auf Schwarz.
+//! Die Schriften sind feste Ausschnitte der variablen Schrift (assets/, Lizenz OFL in GoogleSansFlex-OFL.txt).
 
 use std::f32::consts::PI;
 
-const FONT: &[u8] = include_bytes!("../assets/Roboto-Light.ttf");
+const FONT_CLOCK: &[u8] = include_bytes!("../assets/GoogleSansFlex-clock.ttf");
+const FONT_TEXT: &[u8] = include_bytes!("../assets/GoogleSansFlex-text.ttf");
 
 /// Glanz-Breite des Rand-Leuchtens in Pixeln (von außen nach innen)
 const GLOW: f32 = 64.0;
@@ -19,6 +22,7 @@ pub enum Mode {
     Ringing,
     Muted,
     Offline,
+    Setup,
 }
 
 impl Mode {
@@ -32,6 +36,7 @@ impl Mode {
             "ringing" => Mode::Ringing,
             "muted" => Mode::Muted,
             "offline" => Mode::Offline,
+            "setup" => Mode::Setup,
             _ => Mode::Idle,
         }
     }
@@ -45,13 +50,32 @@ pub struct Renderer {
     /// Pixel im Leuchtband: (Index, Stärke 0..255, Winkel 0..1 als u16)
     band: Vec<(u32, u8, u16)>,
     font: fontdue::Font,
+    text_font: fontdue::Font,
     clock_text: String,
     hint_text: String,
+    clock_gray: u8,
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Breite der weichen Kante am Kopf eines laufenden Lichts (Anteil des Umfangs)
+const HEAD_SOFT: f32 = 0.035;
+
+/// Laufendes Licht mit Schweif: Kopf bei `pos`, Schweif der Länge `len` dahinter (gegen den Uhrzeigersinn), 0..1.
+/// Vor dem Kopf blendet es über HEAD_SOFT weich aus, statt hart abzuschneiden.
+fn arc(pos: f32, ang: f32, len: f32) -> f32 {
+    let d = (pos - ang).rem_euclid(1.0); // Abstand hinter dem Kopf
+    if d < len {
+        1.0 - d / len
+    } else if d > 1.0 - HEAD_SOFT {
+        let x = (d - (1.0 - HEAD_SOFT)) / HEAD_SOFT; // 0 = weit vor dem Kopf, 1 = am Kopf
+        x * x * (3.0 - 2.0 * x)
+    } else {
+        0.0
+    }
 }
 
 fn tri(t_ms: u64, period: u64) -> f32 {
@@ -61,7 +85,8 @@ fn tri(t_ms: u64, period: u64) -> f32 {
 
 impl Renderer {
     pub fn new(w: usize, h: usize) -> Renderer {
-        let font = fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default()).expect("Schrift");
+        let font = fontdue::Font::from_bytes(FONT_CLOCK, fontdue::FontSettings::default()).expect("Schrift");
+        let text_font = fontdue::Font::from_bytes(FONT_TEXT, fontdue::FontSettings::default()).expect("Schrift");
         let mut band = Vec::new();
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
         let radius = 46.0; // Ecken des Displays runden das Leuchten
@@ -81,19 +106,20 @@ impl Renderer {
                 }
             }
         }
-        Renderer { w, h, buf: vec![0; w * h], band, font, clock_text: String::new(), hint_text: String::new() }
+        Renderer { w, h, buf: vec![0; w * h], band, font, text_font, clock_text: String::new(), hint_text: String::new(), clock_gray: 0 }
     }
 
-    fn text_width(&self, s: &str, px: f32, mono: bool) -> f32 {
-        let digit = self.font.metrics('0', px).advance_width;
-        s.chars().map(|c| if mono && c.is_ascii_digit() { digit } else { self.font.metrics(c, px).advance_width }).sum()
+    fn text_width(font: &fontdue::Font, s: &str, px: f32, mono: bool) -> f32 {
+        let digit = font.metrics('0', px).advance_width;
+        s.chars().map(|c| if mono && c.is_ascii_digit() { digit } else { font.metrics(c, px).advance_width }).sum()
     }
 
-    fn draw_text(&mut self, s: &str, px: f32, cx: f32, baseline: f32, gray: u8, mono: bool) {
-        let digit = self.font.metrics('0', px).advance_width;
-        let mut x = cx - self.text_width(s, px, mono) / 2.0;
-        for c in s.chars() {
-            let (m, bmp) = self.font.rasterize(c, px);
+    fn draw_text(&mut self, s: &str, px: f32, cx: f32, baseline: f32, gray: u8, mono: bool, clock: bool) {
+        let font = if clock { &self.font } else { &self.text_font };
+        let digit = font.metrics('0', px).advance_width;
+        let mut x = cx - Self::text_width(font, s, px, mono) / 2.0;
+        let glyphs: Vec<_> = s.chars().map(|c| (c, font.rasterize(c, px))).collect();
+        for (c, (m, bmp)) in glyphs {
             let adv = if mono && c.is_ascii_digit() { digit } else { m.advance_width };
             let ox = x + if mono && c.is_ascii_digit() { (digit - m.advance_width) / 2.0 } else { 0.0 };
             let gx = (ox + m.xmin as f32).round() as i32;
@@ -115,13 +141,15 @@ impl Renderer {
         }
     }
 
-    /// Uhr (und kleine Hinweiszeile) neu in die Mitte zeichnen. Liefert true, wenn sich etwas geändert hat.
-    pub fn set_clock(&mut self, hhmm: &str, hint: &str) -> bool {
-        if self.clock_text == hhmm && self.hint_text == hint {
+    /// Uhr (und kleine Hinweiszeile) neu in die Mitte zeichnen. `gray` = Helligkeit der Ziffern (nachts dunkler).
+    /// Liefert true, wenn sich etwas geändert hat.
+    pub fn set_clock(&mut self, hhmm: &str, hint: &str, gray: u8) -> bool {
+        if self.clock_text == hhmm && self.hint_text == hint && self.clock_gray == gray {
             return false;
         }
         self.clock_text = hhmm.to_string();
         self.hint_text = hint.to_string();
+        self.clock_gray = gray;
         // Mittelfläche löschen (das Leuchtband bleibt unberührt)
         let m = GLOW as usize + 6;
         for y in m..self.h - m {
@@ -129,12 +157,20 @@ impl Renderer {
                 self.buf[y * self.w + x] = 0;
             }
         }
-        let px = self.h as f32 * 0.5; // große, dünne Uhrzeit
-        let base = self.h as f32 * 0.5 + px * 0.36;
+        // Große, kräftige, gerundete Ziffern; Breite passt immer in die Fläche innerhalb des Leuchtens
         let w = self.w as f32;
-        self.draw_text(hhmm, px, w / 2.0, base, 255, true);
+        let avail = w - 2.0 * (GLOW + 24.0);
+        let mut px = self.h as f32 * 0.56;
+        let width = Self::text_width(&self.font, hhmm, px, true);
+        if width > avail {
+            px *= avail / width;
+        }
+        // Ziffern optisch mittig: Höhe der Ziffern (Versalhöhe) um die Bildmitte
+        let digit_h = self.font.metrics('0', px).height as f32;
+        let base = self.h as f32 / 2.0 + digit_h / 2.0;
+        self.draw_text(hhmm, px, w / 2.0, base, gray, true, true);
         if !hint.is_empty() {
-            self.draw_text(hint, 24.0, w / 2.0, self.h as f32 - GLOW - 8.0, 110, false);
+            self.draw_text(hint, 24.0, w / 2.0, self.h as f32 - GLOW - 8.0, 130, false, false);
         }
         true
     }
@@ -154,6 +190,7 @@ impl Renderer {
             (Mode::Thinking, _) => ((255.0, 106.0, 0.0), 4),
             (Mode::Connecting, _) => ((255.0, 255.0, 255.0), 5),
             (Mode::Offline, _) => ((255.0, 42.0, 42.0), 6),
+            (Mode::Setup, _) => ((200.0, 0.0, 255.0), 1),
             (Mode::Idle, _) => ((0.0, 0.0, 0.0), 8),
         };
         let uniform = match kind {
@@ -181,17 +218,17 @@ impl Renderer {
             let ang = ang as f32 / 65535.0;
             let v = match kind {
                 4 => {
-                    let d = (think_pos - ang).rem_euclid(1.0);
-                    let tail = if d < 0.3 { 1.0 - d / 0.3 } else { 0.0 };
+                    let tail = arc(think_pos, ang, 0.3);
                     0.08 + 0.92 * tail * tail
                 }
-                5 => {
-                    let d = (conn_pos - ang).rem_euclid(1.0);
-                    if d < 0.12 { (1.0 - d / 0.12) * 0.5 } else { 0.0 }
-                }
+                5 => arc(conn_pos, ang, 0.12) * 0.5,
                 9 => {
-                    let d = (arc_pos - ang).rem_euclid(1.0); // hinter dem Kopf
-                    if d < arc_len { 1.0 } else { 0.0 }
+                    // Bogen hinter dem Kopf, mit weichen Enden
+                    let d = (arc_pos - ang).rem_euclid(1.0); // 0 = am Kopf, wächst nach hinten
+                    let soft = HEAD_SOFT.min(arc_len / 2.0);
+                    let body = smoothstep(arc_len, arc_len - soft, d); // Ende des Bogens
+                    let ahead = smoothstep(1.0 - soft, 1.0, d); // knapp vor dem Kopf
+                    body.max(ahead)
                 }
                 8 => 0.0,
                 _ => uniform,
@@ -321,6 +358,34 @@ impl Fb {
     }
 }
 
+// ---- Hintergrundbeleuchtung ----
+
+/// Hintergrundbeleuchtung des Displays (/sys/class/backlight/*), z. B. beim offiziellen 7"-Display.
+pub struct Backlight {
+    path: std::path::PathBuf,
+    max: u32,
+    last: Option<u32>,
+}
+
+impl Backlight {
+    pub fn find() -> Option<Backlight> {
+        let dir = std::fs::read_dir("/sys/class/backlight").ok()?.flatten().next()?.path();
+        let max = std::fs::read_to_string(dir.join("max_brightness")).ok()?.trim().parse().ok()?;
+        Some(Backlight { path: dir.join("brightness"), max, last: None })
+    }
+
+    /// Helligkeit in Prozent (nie ganz aus, die Uhr soll lesbar bleiben). Schreibt nur bei Änderung.
+    pub fn set(&mut self, percent: u32) {
+        let v = (self.max * percent.clamp(1, 100) / 100).max(1);
+        if self.last != Some(v) {
+            self.last = Some(v);
+            if let Err(e) = std::fs::write(&self.path, v.to_string()) {
+                tracing::debug!("Hintergrundbeleuchtung: {e}");
+            }
+        }
+    }
+}
+
 // ---- Zeit ----
 
 pub fn local_hhmm() -> (String, u32) {
@@ -340,8 +405,8 @@ mod tests {
     #[test]
     fn render_all_modes() {
         let mut r = Renderer::new(800, 480);
-        r.set_clock("14:07", "http://192.168.1.50:8081");
-        for (i, m) in [Mode::Idle, Mode::Listening, Mode::Thinking, Mode::Talking, Mode::Ringing, Mode::Muted, Mode::Offline, Mode::Connecting].iter().enumerate() {
+        r.set_clock("14:07", "Kein Netzwerk · WLAN einrichten", 255);
+        for (i, m) in [Mode::Idle, Mode::Listening, Mode::Thinking, Mode::Talking, Mode::Ringing, Mode::Muted, Mode::Offline, Mode::Connecting, Mode::Setup].iter().enumerate() {
             r.glow(*m, 330, 100, None);
             if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
                 dump(&r, &format!("{dir}/{i}-{m:?}.ppm"));

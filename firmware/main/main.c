@@ -9,6 +9,7 @@
 #include "audio_in.h"
 #include "board.h"
 #include "cJSON.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -53,6 +54,10 @@ static volatile bool s_speech; // Server erkennt gerade Sprechen (Pegel über se
 static volatile bool s_heard;  // in diesem Gespräch wurde Sprechen erkannt, die Antwort kommt noch (= IDA denkt nach)
 static volatile int64_t s_timer_end;   // nächster Timer läuft ab (now_ms), 0 = keiner
 static volatile int64_t s_timer_total; // seine ganze Dauer in ms
+
+// Was der Ring gerade zeigt (für das Display am Pi, über USB): idle, listening, speech, thinking, talking, ringing,
+// muted, connecting, offline, volume, setup
+static const char *volatile s_ring = "connecting";
 
 static int64_t now_ms(void)
 {
@@ -379,6 +384,7 @@ static void show_problem(int64_t t, int64_t since)
         default: count = t - since >= PROBLEM_AFTER_MS ? 2 : 0; break;
         }
     }
+    s_ring = count == 0 ? "connecting" : "offline";
     if (count == 0) { // verbindet gerade: weißer Lauf-Punkt
         int pos = (int)((t / 200) % BOARD_LED_COUNT);
         for (int i = 0; i < BOARD_LED_COUNT; i++) {
@@ -481,6 +487,7 @@ static void leds_update(void)
         offline_since = t;
     }
     if (t < s_show_volume_until) {
+        s_ring = "volume";
         int lit = (s_volume * BOARD_LED_COUNT + 50) / 100;
         for (int i = 0; i < BOARD_LED_COUNT; i++) {
             uint8_t v = i < lit ? LED_LEVEL : 0;
@@ -498,25 +505,102 @@ static void leds_update(void)
         st = ST_CONNECTING;
     }
     if (st == ST_RINGING) { // türkis blinkend: Wecker/Timer klingelt, „Computer“ macht ihn aus
+        s_ring = "ringing";
         bool on = (t / 250) % 2 == 0;
         board_led_fill(0, on ? LED_LEVEL : 0, on ? LED_LEVEL : 0);
     } else if (st == ST_TALKING) { // grün pulsierend: IDA spricht
+        s_ring = "talking";
         int phase = (t / 20) % 100;
         int v = phase < 50 ? phase : 100 - phase;
         board_led_fill(0, (uint8_t)(LED_LEVEL / 4 + v * LED_LEVEL / 70), 0);
     } else if ((st == ST_CONNECTING || st == ST_LISTENING) && s_heard && !s_speech) { // orange kreisend: IDA denkt nach
+        s_ring = "thinking";
         show_thinking(t);
     } else if (st != ST_IDLE && st != ST_MUTED && s_speech) { // blau: der Server hört gerade Sprechen
+        s_ring = "speech";
         board_led_fill(0, 0, LED_LEVEL);
     } else if (st == ST_CONNECTING || st == ST_LISTENING) { // blau atmend: das Mikrofon ist offen, sprich jetzt
+        s_ring = "listening";
         show_listening(t);
     } else if (s_muted) { // gelb: stumm (läuft ein Timer, zählt er in Gelb herunter)
+        s_ring = "muted";
         if (!show_timer(t, LED_LEVEL / 2, LED_LEVEL / 2, 0)) {
             board_led_fill(LED_LEVEL / 3, LED_LEVEL / 3, 0);
         }
-    } else if (!show_timer(t, 0, LED_LEVEL, LED_LEVEL)) { // türkis: Timer läuft
-        board_led_fill(0, 0, 0);
+    } else {
+        s_ring = "idle"; // läuft ein Timer, zeigt das Display ihn dazu (timer_left_ms)
+        if (!show_timer(t, 0, LED_LEVEL, LED_LEVEL)) { // türkis: Timer läuft
+            board_led_fill(0, 0, 0);
+        }
     }
+}
+
+// Zustand des Rings über USB an den Pi (Display): bei jeder Änderung und alle 5 s. Ohne Pi geht die Zeile verloren.
+static void ring_report(void)
+{
+    static const char *last;
+    static int64_t last_end, last_t;
+    static int last_level = -1, last_volume = -1;
+    int64_t t = now_ms();
+    const char *mode = s_ring;
+    int64_t end = s_timer_end;
+    int level = board_led_level();
+    int volume = s_volume;
+    if (mode == last && end == last_end && level == last_level && volume == last_volume && t - last_t < 5000) {
+        return;
+    }
+    last = mode;
+    last_end = end;
+    last_level = level;
+    last_volume = volume;
+    last_t = t;
+    long long left = end > t ? (long long)(end - t) : 0;
+    char buf[200];
+    snprintf(buf, sizeof(buf),
+             "{\"type\":\"ring\",\"mode\":\"%s\",\"level\":%d,\"volume\":%d,\"timer_left_ms\":%lld,\"timer_total_ms\":%lld}",
+             mode, level, volume, left, left ? (long long)s_timer_total : 0LL);
+    usbcfg_event(buf);
+}
+
+// Start-Wächter: Hängt das Anlegen der Mikrofon-Kette (esp-sr), startet das Board neu. Nach zwei Hängern in Folge
+// startet es einmal ohne Mikrofon (nur Tasten), damit WLAN und Server trotzdem laufen und man es aus der Ferne sieht.
+#define BOOT_MAGIC 0x1DA5B007u
+#define AUDIO_START_TIMEOUT_US (25 * 1000 * 1000)
+static RTC_NOINIT_ATTR uint32_t s_boot_magic;
+static RTC_NOINIT_ATTR uint32_t s_audio_hangs;
+
+static void audio_hang(void *arg)
+{
+    s_audio_hangs++; // kein Log hier: der Neustart darf an nichts hängen; gemeldet wird beim nächsten Start
+    esp_restart();
+}
+
+static bool audio_start_guarded(void)
+{
+    if (s_boot_magic != BOOT_MAGIC) { // Einschalten: RTC-Speicher ist zufällig
+        s_boot_magic = BOOT_MAGIC;
+        s_audio_hangs = 0;
+    }
+    if (s_audio_hangs > 0) {
+        ESP_LOGW(TAG, "Mikrofon-Kette hing beim letzten Start (%u. Mal in Folge)", (unsigned)s_audio_hangs);
+    }
+    if (s_audio_hangs >= 2) {
+        ESP_LOGE(TAG, "Mikrofon-Kette hing zweimal beim Start: dieses Mal ohne Mikrofon (nur Tasten)");
+        s_audio_hangs = 0; // beim nächsten Neustart wieder versuchen
+        return false;
+    }
+    esp_timer_handle_t guard = NULL;
+    const esp_timer_create_args_t args = {.callback = audio_hang, .name = "audio_guard"};
+    if (esp_timer_create(&args, &guard) == ESP_OK) {
+        esp_timer_start_once(guard, AUDIO_START_TIMEOUT_US);
+    }
+    bool ok = audio_in_start(on_wake, on_mic);
+    if (guard) {
+        esp_timer_stop(guard);
+        esp_timer_delete(guard);
+    }
+    s_audio_hangs = 0;
+    return ok;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -544,12 +628,13 @@ void app_main(void)
     if (setup) {
         settings_set_flag("setup", false);
         board_led_fill(LED_LEVEL, 0, LED_LEVEL); // lila: Setup
+        usbcfg_event("{\"type\":\"ring\",\"mode\":\"setup\"}");
         net_setup_portal(&s);                     // kehrt nicht zurück
     }
 
     player_start();
     audio_in_set_stop_cb(on_stop_word);
-    if (!audio_in_start(on_wake, on_mic)) {
+    if (!audio_start_guarded()) {
         ESP_LOGE(TAG, "Mikrofon-Kette fehlt, nur Tasten");
     }
     ESP_LOGI(TAG, "Board %s, Wake-Word: %s", settings_board_id(), audio_in_wake_name());
@@ -593,6 +678,7 @@ void app_main(void)
             buttons_poll(); // alle 40 ms (I2C)
         }
         leds_update();
+        ring_report();
         if (tick % 250 == 0 && link_connected()) { // alle 5 s: Pegel, WLAN und Laufzeit an den Server (Fehlersuche)
             char stats[448];
             audio_in_stats_json(stats, 320);

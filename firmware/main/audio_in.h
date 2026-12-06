@@ -24,6 +24,9 @@ void audio_in_set_wake_enabled(bool on);
 
 const char *audio_in_wake_name(void);
 
+// true, wenn die Mikrofon-Kette läuft (false: Start fehlgeschlagen oder übersprungen, nur Tasten)
+bool audio_in_running(void);
+
 // Pegel zur Fehlersuche als JSON ({"type":"stats",...}): RMS jedes Roh-Kanals und des gefilterten Signals
 // seit dem letzten Aufruf, dazu Kanal-Format und Zahl der erkannten Wake-Words. Setzt die Messung zurück.
 void audio_in_stats_json(char *out, size_t len);

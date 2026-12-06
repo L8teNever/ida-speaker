@@ -193,6 +193,11 @@ bool audio_in_start(audio_wake_cb_t on_wake, audio_pcm_cb_t on_pcm)
     s_on_wake = on_wake;
     s_on_pcm = on_pcm;
     srmodel_list_t *models = esp_srmodel_init("model");
+    if (!models || models->num <= 0) {
+        // Alte Partitionstabelle oder Modell nicht mitgeflasht: ohne Modell stürzt die AFE beim Anlegen ab
+        ESP_LOGE(TAG, "Kein Wake-Word-Modell im Flash (Partition \"model\"), Board bitte komplett flashen");
+        return false;
+    }
     afe_config_t *cfg = afe_config_init(BOARD_MIC_FORMAT, models, AFE_TYPE_SR, AFE_MODE_HIGH_PERF);
     if (!cfg) {
         ESP_LOGE(TAG, "AFE-Konfiguration fehlgeschlagen");
@@ -209,6 +214,11 @@ bool audio_in_start(audio_wake_cb_t on_wake, audio_pcm_cb_t on_pcm)
     wake_configure(cfg, models);
     ESP_LOGI(TAG, "AEC: mode %d, Filterlänge %d, NLP %d", cfg->aec_mode, cfg->aec_filter_length, cfg->aec_nlp_level);
     s_afe = esp_afe_handle_from_config(cfg);
+    if (!s_afe) {
+        ESP_LOGE(TAG, "AFE fehlt");
+        afe_config_free(cfg);
+        return false;
+    }
     s_data = s_afe->create_from_config(cfg);
     afe_config_free(cfg);
     if (!s_data) {
@@ -238,6 +248,11 @@ void audio_in_set_streaming(bool on)
 void audio_in_set_wake_enabled(bool on)
 {
     s_wake_enabled = on;
+}
+
+bool audio_in_running(void)
+{
+    return s_data != NULL;
 }
 
 const char *audio_in_wake_name(void)

@@ -10,7 +10,7 @@ name_of() { nmcli -t -f NAME,TYPE con show --active 2>/dev/null | sed -n 's/:802
 save() {
   n=$(name_of); [ -n "$n" ] || n=$(nmcli -t -f NAME,TYPE con show 2>/dev/null | sed -n 's/:802-11-wireless$//p' | head -n1)
   [ -n "$n" ] || return 0
-  ssid=$(nmcli -g 802-11-wireless.ssid con show "$n"); psk=$(nmcli -s -g 802-11-wireless-security.psk con show "$n")
+  ssid=$(nmcli -e no -g 802-11-wireless.ssid con show "$n"); psk=$(nmcli -e no -s -g 802-11-wireless-security.psk con show "$n")
   [ -n "$ssid" ] || return 0
   jq -n --arg s "$ssid" --arg p "$psk" '{ssid:$s,password:$p}' > "$B1.tmp" && mv "$B1.tmp" "$B1" && chmod 600 "$B1"
   cp "$B1" "$B2" 2>/dev/null || true
@@ -22,9 +22,9 @@ restore() {
   [ -n "$ssid" ] || return 0
   rfkill unblock wifi 2>/dev/null || true
   if [ -n "$psk" ]; then
-    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$ssid" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" connection.autoconnect yes >/dev/null
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$ssid" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" connection.autoconnect yes connection.autoconnect-retries 0 802-11-wireless.powersave 2 >/dev/null
   else
-    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$ssid" connection.autoconnect yes >/dev/null
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$ssid" connection.autoconnect yes connection.autoconnect-retries 0 802-11-wireless.powersave 2 >/dev/null
   fi
   nmcli con up ida-wlan >/dev/null 2>&1 || true
   sync
