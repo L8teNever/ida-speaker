@@ -1,0 +1,13 @@
+[Unit]
+Description=IDA Station: Einstellungen von der Karte übernehmen
+After=NetworkManager.service
+Wants=NetworkManager.service
+ConditionPathExists=/boot/firmware/ida-setup.json
+Before=pi-station.service ida-firstboot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ida-setup
+
+[Install]
+WantedBy=multi-user.target

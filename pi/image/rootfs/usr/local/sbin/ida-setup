@@ -1,0 +1,31 @@
+#!/bin/sh
+# Erster Start: Einstellungen von der Karte übernehmen (/boot/firmware/ida-setup.json, von IDA oder von Hand angelegt).
+# WLAN, Gerätename, Raum. Danach wird die Datei gelöscht (sie enthält das WLAN-Passwort).
+F=/boot/firmware/ida-setup.json
+[ -f "$F" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+# Windows schreibt evtl. ein BOM vor das JSON: entfernen und erst dann lesen
+TMP=$(mktemp); sed '1s/^\xEF\xBB\xBF//' "$F" > "$TMP"
+if ! jq -e . "$TMP" >/dev/null 2>&1; then echo "ida-setup.json ist kein gültiges JSON, Datei bleibt liegen" >&2; rm -f "$TMP"; exit 1; fi
+j() { jq -r "$1 // empty" "$TMP" 2>/dev/null | tr -d '\r'; }
+HOST=$(j .hostname); SSID=$(j .ssid); PASS=$(j .password); COUNTRY=$(j .country); ROOM=$(j .room)
+
+if [ -n "$COUNTRY" ]; then
+  raspi-config nonint do_wifi_country "$COUNTRY" 2>/dev/null || iw reg set "$COUNTRY" 2>/dev/null || true
+fi
+rfkill unblock wifi 2>/dev/null || true
+if [ -n "$HOST" ]; then
+  hostnamectl set-hostname "$HOST" 2>/dev/null || echo "$HOST" > /etc/hostname
+  sed -i "s/127.0.1.1.*/127.0.1.1\t$HOST/" /etc/hosts
+fi
+[ -n "$ROOM" ] && { mkdir -p /etc/ida; printf '%s' "$ROOM" > /etc/ida/room; }
+if [ -n "$SSID" ]; then
+  nmcli con delete ida-wlan >/dev/null 2>&1 || true
+  if [ -n "$PASS" ]; then
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$SSID" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" connection.autoconnect yes >/dev/null
+  else
+    nmcli con add type wifi ifname wlan0 con-name ida-wlan ssid "$SSID" connection.autoconnect yes >/dev/null
+  fi
+  nmcli con up ida-wlan >/dev/null 2>&1 || true
+fi
+rm -f "$F" "$TMP"

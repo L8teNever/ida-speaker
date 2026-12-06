@@ -1,56 +1,205 @@
 # Raum-Station: Wave Board + Raspberry Pi mit Display (Plan)
 
-Stand: 2026-12-06. Erster, einfacher Entwurf. Offene Fragen stehen unten und werden mit Simon geklärt.
+Stand: 2026-12-06. Ausführlicher Plan, noch nichts gebaut. Entschieden ist alles, was unter „Entscheidungen“ steht; offen sind nur die Punkte ganz unten.
 
 ## Ziel
 
-Zwei Varianten mit **je eigener Firmware** (zwei Builds aus demselben Code):
+Zwei Varianten mit **je eigener Firmware** (zwei Builds aus demselben Code in `firmware/`):
 
-- **`ida-board` (nur Board):** spricht direkt mit IDA/ida-server (wie heute).
-- **`ida-board-pi` (Board + Pi mit Display):** das Board hängt per USB am Pi und redet nur mit ihm.
-  Der Pi ist die lokale Zentrale: Er leitet Board ↔ ida-server weiter, zeigt Uhr und Zustand auf dem
-  Display und wird per ida-connect überwacht.
+- **`ida-board`** (nur Board): redet per WLAN direkt mit IDA/ida-server, wie heute.
+- **`ida-board-pi`** (Board am Pi): redet **nur per USB-Kabel mit dem Pi**, hat selbst kein WLAN-Streaming.
 
-**Flashen und Einstellen immer von Hand**, nie automatisch: Auf der Seite des Pi (und in IDA unter
-Einstellungen → Lautsprecher) wählt Simon die Firmware-Variante und Version und startet das Flashen selbst.
-Dort liest und ändert er auch WLAN, Server, Raum und Status des Boards.
+Der Pi ist die Zentrale des Raums: Er leitet Board ↔ ida-server weiter, zeigt Uhr und Zustand auf dem Display,
+wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board flashen und einstellen).
 
 ```
- Board (ESP32-S3) ──USB──► Raspberry Pi 3B+ ──WLAN──► ida-server / IDA
-   Wake-Word, Mikro,        ├─ Gateway (/board-Protokoll, wie der Server)
-   Lautsprecher, Ring       ├─ Display (Kiosk: Uhr + Rand-Leuchten)
-                            ├─ Flasher (esptool, Firmware von GitHub)
-                            └─ ida-connect (Überwachung)
+ Board (ESP32-S3) ──USB──► Raspberry Pi 3B+ ──WLAN──► ida-server (Heimnetz)
+  Mikro, Wake-Word,         ├─ pi-station (Rust, ein Programm)
+  Lautsprecher, LED-Ring    │    ├─ usb      : Rahmenprotokoll zum Board
+                            │    ├─ gateway  : /board-Protokoll zum ida-server (Proxy)
+                            │    ├─ display  : Zustand → Framebuffer (Uhr, Rand)
+                            │    ├─ admin    : Verwaltungsseite (WLAN, Board, Flashen)
+                            │    └─ flasher  : espflash, Firmware aus GitHub-Release
+                            ├─ Display: zeichnet direkt in den Framebuffer (kein Browser)
+                            └─ ida-connect (Überwachung, Port 1111)
 ```
 
-## Erste Version (Basis)
+## Entscheidungen (von Simon)
 
-1. **Gateway auf dem Pi:** spricht das Protokoll aus `ESP32-BOARD.md`, nimmt das Board an und leitet an den
-   ida-server weiter. Das Board merkt nicht, ob es mit Pi oder Server redet.
-2. **Display:** Vollbild-Seite im Kiosk-Modus (Chromium), reiner Hintergrund schwarz.
-   - Ruhezustand: große Uhr im Stil von Android 17 / Material 3 Expressive, weiß auf Schwarz, sonst nichts.
-   - Rand des Displays leuchtet wie der LED-Ring: gleiche Farben und Bewegungen je Zustand
-     (zuhören, nachdenken, sprechen, Timer-Bogen, Klingeln, stumm). Aus im Zustand `idle`.
-   - Nachtmodus: Helligkeit folgt dem `led`-Wert des Servers.
-3. **ida-connect** auf dem Pi, damit das Gerät in IDA überwacht werden kann.
-4. **SD-Image:** WLAN und Raumname einmal eintragen, der Rest geht von selbst.
-5. **Board-Verwaltung vom Pi (manuell):** Web-Oberfläche des Pi (auch aus IDA erreichbar). Dort: Board am USB
-   anzeigen, Firmware-Variante/Version wählen (GitHub-Release, vorher geladen und geprüft), auf Knopfdruck
-   per esptool flashen, WLAN/Server/Raum lesen und setzen, Logs ansehen. Kein Auto-Update.
+- **Display:** Raspberry Pi 7" Touch Display v1.1, DSI, 800×480 quer. Touch läuft über das Flachbandkabel.
+- **Pi:** Raspberry Pi 3B+. Software auf dem Pi komplett in **Rust**.
+- **Weiterleiten statt eigener Server:** Der Pi spricht das Board-Protokoll zum Board und zum ida-server. Spotify bleibt auf dem Haupt-Server.
+- **Board ↔ Pi per USB gleich in Version 1** (kein WLAN-Zwischenschritt).
+- **Flashen nur von Hand**, nie automatisch, über die Verwaltungsseite.
+- **Uhr:** Stil Android 17 (Material 3 Expressive), weiß auf Schwarz, nichts sonst. Rand: **breites weiches Leuchten**, dieselben Farben und Bewegungen wie der LED-Ring.
+- **Einrichten:** Der Pi 3B+ kann sich nicht per USB am PC anmelden. Stattdessen Hotspot und Verwaltungsseite (siehe Phase 5).
 
-## Später
+## Stand und Entscheidungen vom 2026-12-06 (später)
 
-- Firmware `ida-board-pi`: Verbindung zum Pi (erst WLAN, später USB), Pi-Adresse über die Verwaltungsseite setzen.
-- Anzeige von Antworttext, Musik (Titel/Cover), Timer, Wetter.
-- Anwesenheit per Bluetooth (BLE-Kennung der HA-App) → Raum an IDA melden.
-- Audio über USB statt WLAN (nur wenn WLAN zwischen Board und Pi Probleme macht).
-- 3D-gedrucktes Gehäuse für Board + Pi + Display.
+- **Verwaltungsseite ohne PIN** (nur Heimnetz). Die Seite 1111 von ida-connect behält ihre eigene PIN.
+- **Image zuerst:** Damit Simon sofort alles testen kann, gibt es zuerst ein SD-Image (`pi/`, `pi/image/`, Workflow `pi.yml`, Seite `flasher/site/sd.html`) mit `pi-station` v0.1: Status, WLAN, Board lesen/einstellen/flashen (heutiges Zeilenprotokoll aus `usbcfg.c`), Display mit Uhr und Rand-Zuständen (Test-Knöpfe), ida-connect.
+- **ida-connect in Health:** wird beim ersten Start mit Internet installiert; Kopplung über Code auf der Verwaltungsseite (der Code gilt nur 10 Minuten und kann nicht im Image stecken); Selbstheilungs-Regeln für `pi-station` und die Verwaltungsseite werden eingetragen. SD-Karte, Temperatur und Unterspannung meldet ida-connect ohnehin an Health.
+- **Imager:** `rpi-imager --repo …/pi-latest/os-list.json` zeigt „IDA Station“ mit WLAN-Einstellungen.
+- Später: USB-Rahmenprotokoll, Gateway, Hotspot, IDA-Einbindung (wie in den Phasen unten).
+
+## Phase 0: Klären, bevor Code entsteht
+
+Alles hier ist Lesen oder kleines Testen, nichts Dauerhaftes.
+
+1. **Protokoll aus der Firmware festhalten.** `link.c` (Text-JSON und PCM-Blöcke 20 ms, 16 kHz mono) ist die Vorlage. Der USB-Weg muss genau dieselben Nachrichten tragen (`hello`, `wake`, `button`, `stats`, `welcome`, `state`, `led`, `timer`, `speech`, `stop`, `volume`, `wake` und beide PCM-Richtungen).
+2. **USB-Tatsachen am echten Board prüfen** (Pi + Board da):
+   - Erscheint das Board als `/dev/ttyACM0`? Bleibt der Name stabil (udev-Regel auf VID:PID `303a:1001`)?
+   - Löst das **Öffnen des Ports einen Neustart aus**? Beim USB-Serial-JTAG des ESP32-S3 können DTR/RTS einen Reset auslösen. Port ohne DTR/RTS-Wechsel öffnen und testen.
+   - Durchsatz: Mikrofon 32 KB/s hoch und Wiedergabe 32 KB/s runter, gleichzeitig, dazu Steuerzeilen. Das ist für Full-Speed-USB (12 Mbit/s) wenig, aber der Endpunkt hat nur 64-Byte-Pakete: Aussetzer und Latenz messen.
+   - Verhalten ohne Host: Das Board darf nicht hängen, wenn kein Pi am Kabel ist oder der Pi neu startet (Sendepuffer läuft über → verwerfen statt blockieren).
+3. **Pi-Grundlage:** 64-Bit Raspberry Pi OS Lite (Bookworm), Cross-Ziel `aarch64-unknown-linux-gnu`. Display wird vom System erkannt (`vc4-kms-dsi-7inch`).
+4. **Display ohne Browser (entschieden):** Rust zeichnet Uhr und Rand-Leuchten selbst in den Framebuffer (`pi/src/screen.rs`, Schrift Roboto Light eingebettet). Kein Chromium, kein cage.
+
+**Fertig, wenn:** die vier Punkte in einer kurzen Messnotiz stehen und das Rahmenformat unten bestätigt oder angepasst ist.
+
+## Phase 1: Firmware `ida-board-pi` (USB-Transport)
+
+Ziel: Das Board redet über USB dasselbe Protokoll wie über WLAN. Ort: `firmware/main/`.
+
+**Aufbau:** `link.c` ist heute fest an WebSocket gebunden. Neu: ein Transport-Interface mit zwei Umsetzungen, gewählt zur Build-Zeit (`CONFIG_IDA_TRANSPORT_USB`).
+
+- `link.h` bleibt die Schnittstelle (`link_start`, `link_send_json`, `link_send_pcm`, `link_connected`, …). `main.c` ändert sich kaum.
+- `link_ws.c` = heutiger Code. `link_usb.c` = neu.
+- Im Pi-Build entfällt WLAN-Zwang: kein Setup-Hotspot beim ersten Start. `settings_complete` verlangt dort nur den Raumnamen. WLAN-Stack kann ausgeschaltet bleiben (spart RAM und Strom).
+
+**Rahmenformat (binär, über `usb_serial_jtag`):**
+
+```
+0xA5 0x5A | typ (1 B) | länge (2 B, little endian) | Nutzdaten | crc8 (1 B über typ..Nutzdaten)
+```
+
+| typ  | Richtung | Inhalt |
+|------|----------|--------|
+| 0x01 | Board → Pi | JSON-Text (`hello`, `wake`, `button`, `stats`) |
+| 0x02 | Pi → Board | JSON-Text (`welcome`, `state`, `led`, …) |
+| 0x03 | Board → Pi | Mikrofon-PCM, 640 B (20 ms) |
+| 0x04 | Pi → Board | Wiedergabe-PCM, 640 B (20 ms) |
+| 0x10 | Pi → Board | Konfig-Befehl (JSON: `get`, `set`, `reboot`), Antwort kommt als 0x11 |
+| 0x11 | Board → Pi | Konfig-Antwort (JSON) |
+| 0x20 | Board → Pi | Log-Zeile (Text) |
+
+- Bei kaputtem Rahmen (CRC falsch, Länge unmöglich) sucht der Empfänger die nächste Magic-Folge. Kein Absturz, kein Hängen.
+- **Logs** laufen als Rahmen 0x20 (`esp_log_set_vprintf`), damit sich Text und Binärdaten nicht mischen. Die alte Zeilen-Konfiguration (`usbcfg.c`, `IDA:{…}`) bleibt im normalen Build wie sie ist; im Pi-Build wird sie durch 0x10/0x11 ersetzt, mit denselben Befehlen und Antworten.
+- **Verbunden** heißt: In den letzten 3 s kam ein Rahmen vom Pi (der Pi schickt alle 1 s einen leeren Herzschlag-Rahmen 0x02 `{"type":"ping"}`). Ohne Pi zeigt das Board den Zustand „nicht verbunden“ am Ring und lässt die Wiedergabe in Ruhe.
+- **Sendeseite des Boards:** eigene Queue, wenn voll → Mikrofon-Rahmen verwerfen, Steuer-JSON nie.
+- `hello` bekommt `transport:"usb"` und `fw`-Variante, damit Pi und Server die Variante kennen.
+- Build-Ziele: `idf.py` mit zweiter sdkconfig (`sdkconfig.pi.defaults`), Ergebnis `ida-board-pi-<version>`; die CI baut beide und hängt beide an das GitHub-Release. `flasher/pack-firmware.sh` bekommt einen Parameter für die Variante.
+
+**Fertig, wenn:** Ein Test am Rechner (Python-Skript oder `pi-station` im Testmodus) per USB das Board anspricht, Mikrofon-PCM bekommt und gespeicherte PCM-Dateien auf dem Lautsprecher hörbar abspielt, ohne Aussetzer über 10 Minuten.
+
+## Phase 2: `pi-station` (Rust, Ordner `pi/`)
+
+Ein Cargo-Paket mit einem Programm (`tokio`), neben dem alten `src/` im Wurzelordner, das erst ersetzt wird, wenn die Station läuft. Eigener Ordner `pi/`, eigenes `Cargo.toml`, eigenes CI.
+
+Module:
+
+1. **`usb`** – öffnet den Port (`tokio-serial`, ohne DTR/RTS-Toggle), liest und schreibt Rahmen, erkennt Abstecken und Wiederanstecken selbst und verbindet neu. Gibt das Board-Ereignis `Verbunden/Getrennt` weiter. Muss den Port **freigeben können**, wenn das Flashen läuft.
+2. **`gateway`** – pro Board ein WebSocket zu `ws://<server>:8080/board` (Adresse aus `ida.toml`). Reicht JSON und PCM in beide Richtungen 1:1 durch, sendet das `hello` des Boards mit `id`, `name` (Raum) und `token`. Fällt der Server aus: neu verbinden mit Wartezeit, Board bekommt `state:"idle"` und der Ring zeigt „keine Verbindung“ (neuer Zustand `offline` nur lokal, ohne das Protokoll des Servers zu ändern). Mitschnitt des Zustands (`state`, `led`, `timer`, `speech`, `volume`) für das Display.
+3. **`display`** – eigener Thread in `pi-station` (`screen.rs`): zeichnet Uhr und Rand-Leuchten direkt in den Framebuffer; der Zustand kommt aus dem Gateway (vorerst Test-Knöpfe).
+4. **`admin`** – Verwaltungsseite auf Port 8081 (Passwort/PIN, siehe offene Fragen). REST-Endpunkte unter `/api/…` (Status, WLAN, Board, Flashen, Logs). Dieselbe Seite wird später aus IDA erreichbar (Phase 6).
+5. **`flasher`** – `espflash` (als Bibliothek, sonst als Programm im Image). Lädt die Firmware-Pakete eines GitHub-Releases (Name, Version, SHA-256 aus dem Release), speichert sie in `/var/lib/ida/firmware/`, prüft die Summe und flasht **nur auf Knopfdruck**. Ablauf: Gateway stoppt den USB-Port → Board in den Download-Modus (per USB-Serial-JTAG-Reset, ohne BOOT-Taste) → schreiben → Reset → Port wieder öffnen → `get` abfragen und Version vergleichen. Option „Alles neu“ löscht auch die Einstellungen, ohne sie bleiben sie erhalten (wie bei `flasher/`).
+6. **`wifi`** – ruft `nmcli` auf (NetworkManager, schon im Raspberry Pi OS): Netze suchen, verbinden, Hotspot an/aus. Kein eigener WLAN-Code.
+7. **`config`** – `/etc/ida/ida.toml` (Raum, Server, Schlüssel, Display-Optionen, Hotspot-Name), Vorbelegung aus `/boot/firmware/ida.toml` beim ersten Start.
+8. **`status`** – sammelt Zustand für Verwaltungsseite und ida-connect: Board verbunden, Firmware-Version, Server verbunden, WLAN-Stärke, CPU-Temperatur, Unterspannung (`vcgencmd get_throttled`).
+
+Tests: `cargo test` mit einem **simulierten Board** (Pseudo-Terminal `pty`, das Rahmen spricht) und dem Server aus `server/` oder einem Attrappen-Server. So läuft alles ohne Hardware. Für `usb` extra: kaputte Rahmen, halbe Rahmen, Abziehen mitten im Strom.
+
+**Fertig, wenn:** Mit simuliertem Board und echtem ida-server geht ein ganzes Gespräch durch (`wake` → Ticket → Stimme zurück → `idle`), und beim Abziehen des Boards beendet der Pi das Gespräch sauber.
+
+## Phase 3: Display
+
+Ziel: schwarzes Vollbild, 800×480, 60 fps.
+
+- **Ausgabe:** `pi-station` schreibt direkt nach `/dev/fb0` (KMS-Emulation), Textkonsole aus (`KD_GRAPHICS`), kein Cursor, `consoleblank=0`. Nur das Leuchtband wird je Bild neu gezeichnet (30 fps), im Ruhezustand nur beim Minutenwechsel.
+- **Uhr (`idle`):** große Zeit in der Mitte, weiß auf Schwarz, 24 Stunden, Schrift im Android-17-Stil (Variable Font wie *Google Sans Flex* oder offene Alternative wie *Roboto Flex*, im Programm eingebettet). Keine Sekunden, kein Datum, kein sonstiger Text. Bei Unklarheit zu Datum/Wochentag siehe offene Fragen.
+- **Rand-Leuchten:** breites weiches Leuchten (≈ 40–60 px), außen hell, nach innen auslaufend. Umsetzung mit `conic-gradient` plus Maske und `filter: blur`, nur `transform`/`opacity` animieren (leicht für den Pi 3B+). Farben und Bewegungen wie der Ring der Firmware (`board.c`): 
+
+  | Zustand | Rand |
+  |---------|------|
+  | `idle` | aus |
+  | `muted` | wie Ring (stumm) |
+  | `connecting` | wie Ring |
+  | `listening` | wie Ring; bei `speech on` blau |
+  | `talking` | wie Ring (atmend) |
+  | `ringing` | wie Ring (blinkend) |
+  | `timer` | Bogen füllt sich um den Rand und zählt herunter wie der Ring |
+  | `offline` (neu, nur Display) | schwaches, langsames Pulsieren |
+
+  Die genauen Farbwerte und Takte werden **aus `board.c` übernommen** (Tabelle wird in dieser Phase ausgefüllt), damit Ring und Display nie auseinanderlaufen.
+- **Helligkeit:** folgt `led` (Nachtmodus 22–7 Uhr, 10 %). Zusätzlich dimmt die Display-Hintergrundbeleuchtung (`/sys/class/backlight/…`) in der Nacht.
+- **Touch (später nutzbar):** Antippen soll in Version 1 nichts tun, außer den Bildschirm aus dem Nachtmodus zu wecken.
+- **Einrichtungsmodus:** Ohne WLAN zeigt das Display Hotspot-Name und QR-Code der Verwaltungsseite.
+- **Lasttest:** 30 Minuten Dauerbetrieb, CPU unter 60 %, kein Speicherwachstum, Temperatur unter 70 °C.
+
+**Fertig, wenn:** Uhr und alle Rand-Zustände laufen im Browser am PC (mit Zustands-Simulator) und auf dem echten Display ohne Ruckeln.
+
+## Phase 4: Verwaltungsseite (Pi)
+
+Einseitige Web-Oberfläche, vom Handy aus bedienbar.
+
+- **Übersicht:** Pi (WLAN, Temperatur, Unterspannung, Laufzeit), Board (verbunden, ID, Firmware-Variante und -Version, Raum), Server (verbunden/Fehler).
+- **WLAN:** Netze suchen, auswählen, Passwort eingeben, verbinden. Anzeige des aktuellen Netzes, vergessen/neu.
+- **Board:** Raum, Server, Schlüssel lesen und setzen (0x10 `get`/`set`), Neustart, Pegel aus `stats` anzeigen (Fehlersuche).
+- **Firmware:** Liste der Releases von GitHub (Variante `ida-board` und `ida-board-pi`, Version), „Herunterladen“, „Flashen“ (Bestätigung, Fortschritt, Ergebnis), „Alles neu“ als Haken.
+- **Logs:** Live-Ansicht der Board-Logs (0x20) und der Pi-Dienste.
+- **System:** Pi neu starten, `pi-station` aktualisieren (von Hand, wie bei ida-connect), Raum und Hotspot-Name ändern.
+
+**Fertig, wenn:** Alle Punkte vom Handy aus gehen, ohne SSH.
+
+## Phase 5: Image und Ersteinrichtung
+
+- **Image bauen:** GitHub Action erzeugt aus Raspberry Pi OS Lite (arm64) per Skript ein fertiges `.img.xz`: `pi-station`, `ida-connect` (per `install.sh` von GitHub, **ohne** Kopplung), `espflash`, udev-Regel, Systemdienste, Display-Overlay, NetworkManager, deaktivierte Dienste, die wir nicht brauchen. Hochgeladen ans GitHub-Release.
+- **Vorab-Einstellungen:** Datei `ida.toml` auf der Boot-Partition (WLAN, Raum, Server). Ist sie da, verbindet der Pi sofort.
+- **Hotspot:** Findet der Pi in 60 s kein bekanntes WLAN, macht er `IDA-Pi-XXXX` auf (NetworkManager-Hotspot) und zeigt Name und QR auf dem Display. Man öffnet die Verwaltungsseite auf `http://10.42.0.1`, wählt das WLAN, trägt Raum ein. Danach geht der Hotspot aus. Hotspot gibt es nur im Einrichtungsmodus, nie im Normalbetrieb.
+- **SD-Karte „aus IDA“:** Ein Browser kann Karten nicht sicher beschreiben. Darum bietet IDA unter Einstellungen → Lautsprecher einen **Download-Knopf** zum Image, dazu die Anleitung mit dem Raspberry Pi Imager (dort lassen sich WLAN und Hostname auch gleich eintragen). Das Image prüfen wir per SHA-256.
+- **ida-connect:** Beim ersten Start erscheint die Kopplung wie üblich über Seite 1111 mit PIN. Danach taucht der Pi in IDA Health als Gerät auf.
+- **Erste-Hilfe:** Hält man die Taste am Board 8 s (heute: Setup), startet es im Konfigurationsmodus (Pi-Build: meldet nur „nicht eingerichtet“ am Ring).
+
+**Fertig, wenn:** Eine frisch beschriebene Karte startet auf einem frischen Pi 3B+, Hotspot erscheint, WLAN-Eingabe klappt, das Display zeigt die Uhr, ohne SSH und ohne Tastatur.
+
+## Phase 6: Einbindung in IDA
+
+Die IDA-Seite (Einstellungen → Lautsprecher) liegt **nicht in diesem Repo**; dort entsteht nur Code, wenn wir ihn dort ändern. Geplant:
+
+- Neue Liste „Stationen“ (Raum, Pi online, Board-Firmware, Version, Verbindung), erzeugt aus dem, was die Pis melden.
+- **Weg zum Pi:** Der Pi öffnet **ausgehend** eine Verbindung zum ida-server (`/station`) und meldet Status. Befehle (Flashen starten, Einstellungen setzen, Logs) laufen über diese Verbindung. So braucht der Pi keinen offenen Port und keine Tunnel-Regel. Die Verwaltungsseite im Pi bleibt zusätzlich im Heimnetz erreichbar.
+- **Alternative:** Über den vorhandenen ida-connect-Kanal. Entscheiden wir, sobald ich das ida-connect-Protokoll angesehen habe (offene Frage unten).
+- Image-Download-Knopf wie in Phase 5.
+
+**Fertig, wenn:** In IDA sieht man den Pi und das Board, kann Raum/Server setzen und eine Firmware flashen.
+
+## Phase 7: Zusammenspiel und Abnahme
+
+- Test am echten Gerät: Wake-Word → Gespräch → Antwort → Ring und Rand synchron; Timer; Wecker (`ringing`); „Stopp“; stumm; Lautstärke; Spotify-Musik unter der Stimme.
+- Störfälle: Pi neu starten (Board kommt wieder), Board abziehen/anstecken, WLAN weg, ida-server neu starten, Unterspannung.
+- Dauerlauf 24 Stunden: Speicher, Temperatur, USB-Aussetzer (Zähler in `stats`).
+- Dokumentation: `pi/README.md`, `docs/ESP32-BOARD.md` (neuer Abschnitt „Board am Pi“), `firmware/README.md` (zwei Varianten).
+
+## Reihenfolge
+
+1. Phase 0 (am Gerät messen) → 2. Phase 1 (Firmware USB) und 2 (`pi-station`) parallel, ersterer Test mit `pty` → 3. Phase 3 (Display) → 4. Phase 4 (Verwaltung) → 5. Phase 5 (Image) → 6. Phase 6 (IDA) → 7. Phase 7.
+
+Mindestens brauchbar nach Phase 1–3: Board am Pi, Gespräch läuft, Display zeigt Uhr und Rand.
+
+## Risiken
+
+- **USB-Reset beim Öffnen** und das Teilen des einen Ports für Logs, Daten, Konfig und Flashen. Gegenmaßnahme: Rahmenprotokoll, Port nur im `usb`-Modul, Flasher bekommt Port exklusiv.
+- **USB-Aussetzer unter Last** (Mikrofon + Wiedergabe gleichzeitig). Gegenmaßnahme: Puffer und Verwerfen-Regel, Messung in Phase 0 und 7. Fällt es durch, bleibt WLAN als zweiter Transport möglich, weil `link.h` beide Umsetzungen trägt.
+- **Framebuffer-Zeichnen auf dem Pi 3B+:** reine CPU, 30 fps nur im Leuchtband. Gegenmaßnahme: weniger Bilder pro Sekunde, wenn es nicht flüssig ist.
+- **Strom:** Pi + Display + Board brauchen ein gutes Netzteil (mindestens 2,5 A). Anzeige von Unterspannung in der Verwaltung.
+- **Ungetestete Firmware:** Die bestehende Firmware ist noch nicht ausführlich am Gerät getestet. Fehler dort sehen wir erst am Board.
+- **Zwei Firmwares:** Doppelter Testaufwand. Gegenmaßnahme: ein Code, ein Transport-Schalter, beide in der CI.
 
 ## Offene Fragen
 
-1. ~~Display~~: Raspberry Pi 7" Touch Display, erste Generation (v1.1, 2015): DSI, 800×480 quer, 10-Punkt-Touch über das Flachbandkabel.
-2. Soll der Pi nur weiterleiten (Proxy) oder einen eigenen kleinen ida-server pro Raum laufen lassen?
-   Proxy ist einfacher, ein eigener Server bräuchte Spotify (nur amd64) neu.
-3. Wie soll `ida-board-pi` in der ersten Version mit dem Pi reden: WLAN zum Pi (einfach) oder gleich per USB-Kabel?
-4. Wie sieht der Rand aus: dünne Linie oder breites weiches Leuchten (wie bei Gemini)?
-5. Uhr: 24 Stunden, mit Datum und Wochentag?
+1. ~~Schutz der Verwaltungsseite~~: keine PIN.
+2. **Datum auf der Uhr:** nur Uhrzeit oder auch Wochentag und Datum darunter? (Entwurf: nur Uhrzeit.)
+3. **Weg IDA ↔ Pi:** eigene Verbindung zum ida-server (`/station`) oder über ida-connect?
+4. **Anzahl Boards pro Pi:** Entwurf: genau eins. Mehr wäre später möglich.
+5. **Bildschirm-Drehung:** quer (Standard). Hochkant nur auf Zuruf.
+6. **Zweites Board-Display:** Soll das Touch-Display später auch Tippen nutzen (Timer, Musik, Stumm)? Hier erst einmal nicht.

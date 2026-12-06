@@ -1,0 +1,22 @@
+#!/bin/sh
+# Einmalig, sobald Internet da ist: ida-connect installieren (ohne Kopplung; Koppeln über die Verwaltungsseite)
+# und Selbstheilungs-Regeln für die Dienste der Station eintragen. Health sieht und ändert sie danach selbst.
+set -eu
+mkdir -p /var/lib/ida
+curl -fsSL https://raw.githubusercontent.com/L8teNever/Ida-connect/main/install.sh -o /tmp/ida-connect-install.sh
+sh /tmp/ida-connect-install.sh
+[ -x /usr/local/bin/ida-connect ] || { echo 'ida-connect fehlt, neuer Versuch' >&2; exit 1; }
+
+CONF=/etc/ida-connect/config.json
+for _ in $(seq 1 30); do [ -s "$CONF" ] && break; sleep 1; done
+if [ -s "$CONF" ] && command -v jq >/dev/null 2>&1; then
+  systemctl stop ida-connect || true
+  tmp=$(mktemp)
+  jq '.heal = ((.heal // []) + [
+        {"name":"IDA Station (pi-station)","check":"service","target":"pi-station","action":"restart"},
+        {"name":"Verwaltungsseite erreichbar","check":"http","target":"http://127.0.0.1:8081/api/status","action":"command","cmd":"systemctl restart pi-station"},
+              ] | unique_by(.name))' "$CONF" > "$tmp" && cat "$tmp" > "$CONF"
+  rm -f "$tmp"
+  systemctl start ida-connect || true
+fi
+touch /var/lib/ida/firstboot.done

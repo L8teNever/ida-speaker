@@ -1,0 +1,15 @@
+[Unit]
+Description=IDA Station: ida-connect beim ersten Start installieren
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/ida/firstboot.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ida-firstboot
+Restart=on-failure
+RestartSec=30
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

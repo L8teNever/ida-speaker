@@ -1,0 +1,19 @@
+[Unit]
+Description=IDA Station (Display, Verwaltung)
+After=network.target NetworkManager.service
+Wants=network.target
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+ExecStart=/usr/local/bin/pi-station
+Restart=always
+RestartSec=3
+Environment=RUST_LOG=info
+StandardInput=tty-force
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

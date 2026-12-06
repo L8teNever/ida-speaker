@@ -1,0 +1,26 @@
+[package]
+name = "pi-station"
+version = "0.1.0"
+edition = "2024"
+description = "Raum-Station für den Raspberry Pi: Display, Verwaltungsseite, Board flashen, ida-connect koppeln"
+license = "MIT"
+publish = false
+
+[dependencies]
+axum = "0.8"
+fontdue = "0.9"
+libc = "0.2"
+memmap2 = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = { version = "4", default-features = false }
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

@@ -1,0 +1,66 @@
+name: Pi-Station (Image)
+
+# Baut pi-station (Ordner pi/) für arm64 und daraus das SD-Karten-Image der IDA Station.
+# Ergebnis: Release "pi-latest" mit ida-station.img.xz und os-list.json (für den Raspberry Pi Imager: --repo).
+on:
+  push:
+    branches: [main]
+    paths: ["pi/**", ".github/workflows/pi.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  binary:
+    runs-on: ubuntu-24.04-arm
+    container: rust:1-bookworm # alte glibc, läuft auf Bookworm und Trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bauen
+        working-directory: pi
+        run: cargo build --release --locked 2>&1 || cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-station
+          path: pi/target/release/pi-station
+
+  image:
+    needs: binary
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pi-station
+          path: dl
+      - name: espflash holen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ef && cd ef
+          gh release download -R esp-rs/espflash -p 'espflash-aarch64-unknown-linux-gnu.zip'
+          unzip -o espflash-*.zip
+          ls -l
+          test -x espflash || chmod +x espflash
+      - name: Image bauen
+        run: |
+          sudo apt-get update && sudo apt-get install -y parted xz-utils e2fsprogs
+          sudo GITHUB_REPOSITORY="$GITHUB_REPOSITORY" bash pi/image/build-image.sh dl/pi-station ef/espflash out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ida-station-image
+          path: out/
+      - name: Release pi-latest
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pi-latest
+          name: IDA Station (SD-Karten-Image)
+          body: Rolling Release der IDA Station. Image mit dem Raspberry Pi Imager schreiben (siehe flasher-Seite).
+          make_latest: "false"
+          files: |
+            out/ida-station.img.xz
+            out/ida-station.img.gz
+            out/ida-station.img.xz.sha256
+            out/os-list.json
