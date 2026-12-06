@@ -1,7 +1,7 @@
 # IDA Station: SD-Karte direkt vom PC beschreiben (Windows, PowerShell als Administrator).
 # Aufruf (den Befehl zeigt IDA unter Einstellungen -> Lautsprecher -> SD-Karte):
 #   & ([scriptblock]::Create((irm https://github.com/L8teNever/ida-speaker/releases/download/pi-latest/flash-sd.ps1))) -Ssid "MeinWLAN" -HostName "ida-station" -Room "Wohnzimmer"
-# Das Skript holt das Image, lässt dich die Karte wählen (nur USB/SD, nie die Systemplatte) und schreibt sie.
+# Das Skript holt das Image, laesst dich die Karte waehlen (nur USB/SD, nie die Systemplatte) und schreibt sie.
 param(
     [string]$Ssid = "",
     [string]$HostName = "ida-station",
@@ -13,24 +13,24 @@ $ErrorActionPreference = 'Stop'
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
-    Write-Host "Dieses Fenster hat keine Administrator-Rechte. Schließe es, öffne PowerShell per Rechtsklick -> 'Als Administrator ausführen' und füge den Befehl erneut ein." -ForegroundColor Yellow
+    Write-Host "Dieses Fenster hat keine Administrator-Rechte. Schliesse es, oeffne PowerShell per Rechtsklick -> 'Als Administrator ausfuehren' und fuege den Befehl erneut ein." -ForegroundColor Yellow
     return
 }
 
 Write-Host "`n=== IDA Station: SD-Karte beschreiben ===`n" -ForegroundColor Cyan
 
-# 1) Karte wählen (nur Wechseldatenträger, nie das System)
+# 1) Karte waehlen (nur Wechseldatentraeger, nie das System)
 $disks = @(Get-Disk | Where-Object { $_.BusType -in 'USB', 'SD', 'MMC' -and -not $_.IsSystem -and -not $_.IsBoot -and $_.Size -ge 3GB -and $_.Size -le 300GB })
-if (-not $disks.Count) { Write-Host "Keine SD-Karte gefunden. Karte in den Kartenleser stecken und den Befehl noch einmal ausführen." -ForegroundColor Red; return }
+if (-not $disks.Count) { Write-Host "Keine SD-Karte gefunden. Karte in den Kartenleser stecken und den Befehl noch einmal ausfuehren." -ForegroundColor Red; return }
 Write-Host "Gefundene Laufwerke:"
 foreach ($d in $disks) { Write-Host ("  [{0}]  {1}  {2} GB  ({3})" -f $d.Number, $d.FriendlyName, [math]::Round($d.Size / 1GB), $d.BusType) }
 $pick = Read-Host "`nNummer der SD-Karte"
 $disk = $disks | Where-Object { "$($_.Number)" -eq $pick.Trim() } | Select-Object -First 1
-if (-not $disk) { Write-Host "Ungültige Nummer. Es wurde nichts verändert." -ForegroundColor Red; return }
+if (-not $disk) { Write-Host "Ungueltige Nummer. Es wurde nichts veraendert." -ForegroundColor Red; return }
 $n = [int]$disk.Number
 
-# 2) Einstellungen für den Pi
-if (-not $Ssid) { $Ssid = Read-Host "WLAN-Name (leer lassen = später auf der Verwaltungsseite einstellen)" }
+# 2) Einstellungen fuer den Pi
+if (-not $Ssid) { $Ssid = Read-Host "WLAN-Name (leer lassen = spaeter auf der Verwaltungsseite einstellen)" }
 $plain = ""
 if ($Ssid) {
     $sec = Read-Host "WLAN-Passwort (leer = offenes Netz)" -AsSecureString
@@ -39,22 +39,27 @@ if ($Ssid) {
 $setup = @{ hostname = $HostName; ssid = $Ssid; password = $plain; country = $Country.ToUpper(); room = $Room }
 
 Write-Host ""
-Write-Host ("ACHTUNG: '{0}' ({1} GB) wird komplett gelöscht." -f $disk.FriendlyName, [math]::Round($disk.Size / 1GB)) -ForegroundColor Yellow
-if ((Read-Host "Zum Bestätigen JA eintippen") -ne 'JA') { Write-Host "Abgebrochen. Es wurde nichts verändert."; return }
+Write-Host ("ACHTUNG: '{0}' ({1} GB) wird komplett geloescht." -f $disk.FriendlyName, [math]::Round($disk.Size / 1GB)) -ForegroundColor Yellow
+if ((Read-Host "Zum Bestaetigen JA eintippen") -ne 'JA') { Write-Host "Abgebrochen. Es wurde nichts veraendert."; return }
 
 # 3) Image laden
 $gz = Join-Path $env:TEMP 'ida-station.img.gz'
-Write-Host "`nLade das Image ..."
-& curl.exe -L --fail -# -o $gz $Url
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $gz)) { Write-Host "Download fehlgeschlagen (gibt es das Image schon? Release pi-latest)." -ForegroundColor Red; return }
+$reuse = (Test-Path $gz) -and ((Get-Item $gz).LastWriteTime -gt (Get-Date).AddHours(-1)) -and ((Get-Item $gz).Length -gt 100MB)
+if ($reuse) { Write-Host "`nBenutze das eben geladene Image." }
+else { Write-Host "`nLade das Image ..."; & curl.exe -L --fail -# -o $gz $Url }
+if ((-not $reuse -and $LASTEXITCODE -ne 0) -or -not (Test-Path $gz)) { Write-Host "Download fehlgeschlagen (gibt es das Image schon? Release pi-latest)." -ForegroundColor Red; return }
 
 # 4) Schreiben
 try {
-    $d = Get-Disk -Number $n   # noch einmal prüfen
+    $d = Get-Disk -Number $n   # noch einmal pruefen
     if ($d.IsSystem -or $d.IsBoot -or $d.BusType -notin @('USB', 'SD', 'MMC')) { throw "Laufwerk $n ist keine SD-Karte." }
-    Set-Disk -Number $n -IsReadOnly $false -ErrorAction SilentlyContinue
-    Set-Disk -Number $n -IsOffline $false -ErrorAction SilentlyContinue
-    if ($d.PartitionStyle -ne 'RAW') { Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false }
+    # Karte leeren: diskpart "clean" entfernt auch Laufwerke, die Windows sonst vor dem Schreiben schuetzt
+    $dp = Join-Path $env:TEMP 'ida-diskpart.txt'
+    "select disk $n`r`nattributes disk clear readonly noerr`r`nonline disk noerr`r`nclean`r`nrescan`r`n" | Set-Content -Path $dp -Encoding ASCII
+    $dpOut = & diskpart.exe /s $dp 2>&1
+    Remove-Item $dp -ErrorAction SilentlyContinue
+    if ($LASTEXITCODE -ne 0) { throw "diskpart konnte die Karte nicht leeren: $($dpOut -join ' ')" }
+    Start-Sleep -Seconds 2
 
     $in = [IO.File]::OpenRead($gz)
     $gs = New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)
@@ -95,10 +100,10 @@ try {
     [IO.File]::WriteAllText("${letter}:\ida-setup.json", ($setup | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
     Start-Sleep -Seconds 1
     Set-Disk -Number $n -IsOffline $true -ErrorAction SilentlyContinue
-    Write-Host "`nFertig. Karte entfernen, in den Pi stecken, Display und Strom anschließen." -ForegroundColor Green
+    Write-Host "`nFertig. Karte entfernen, in den Pi stecken, Display und Strom anschliessen." -ForegroundColor Green
     Write-Host "Nach 1-2 Minuten zeigt das Display die Uhr und die Adresse der Verwaltungsseite (http://$HostName.local:8081)."
+    Remove-Item $gz -ErrorAction SilentlyContinue
 } catch {
     Write-Host "Fehler: $($_.Exception.Message)" -ForegroundColor Red
-} finally {
-    Remove-Item $gz -ErrorAction SilentlyContinue
+    Write-Host "Das geladene Image bleibt 1 Stunde liegen, ein neuer Versuch laedt es nicht noch einmal." -ForegroundColor Yellow
 }
