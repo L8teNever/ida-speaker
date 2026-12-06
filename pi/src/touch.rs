@@ -35,6 +35,11 @@ pub enum Gesture {
     Release { dx: f32, vx: f32, at: Tap },
 }
 
+/// Weg ab dem Moment, ab dem es Wischen ist (sonst springt die Seite beim Losgehen um SWIPE_START)
+fn soft(dx: f32) -> f32 {
+    dx - dx.signum() * dx.abs().min(SWIPE_START)
+}
+
 /// Macht aus Aufsetzen, Bewegen und Loslassen eine Geste. Wischen löst beim Loslassen nie ein Antippen aus.
 #[derive(Default)]
 pub struct Tracker {
@@ -65,14 +70,14 @@ impl Tracker {
         if !self.swiping && dx.abs() > SWIPE_START && dx.abs() > dy.abs() {
             self.swiping = true;
         }
-        self.swiping.then_some(Gesture::Drag { dx })
+        self.swiping.then_some(Gesture::Drag { dx: soft(dx) })
     }
 
     /// Finger hebt ab
     pub fn up(&mut self) -> Option<Gesture> {
         let (sx, _) = self.start.take()?;
         let (x, y, _) = self.last;
-        Some(if self.swiping { Gesture::Release { dx: x - sx, vx: self.vx, at: Tap { x, y } } } else { Gesture::Tap(Tap { x, y }) })
+        Some(if self.swiping { Gesture::Release { dx: soft(x - sx), vx: self.vx, at: Tap { x, y } } } else { Gesture::Tap(Tap { x, y }) })
     }
 }
 
@@ -206,11 +211,11 @@ mod tests {
         // nach links wischen: Ziehen, dann Loslassen mit Tempo, kein Antippen
         assert_eq!(tr.moved(600.0, 200.0, ms(100)), None);
         assert_eq!(tr.moved(590.0, 202.0, ms(116)), None);
-        assert_eq!(tr.moved(500.0, 210.0, ms(132)), Some(Gesture::Drag { dx: -100.0 }));
-        assert_eq!(tr.moved(400.0, 215.0, ms(148)), Some(Gesture::Drag { dx: -200.0 }));
+        assert_eq!(tr.moved(500.0, 210.0, ms(132)), Some(Gesture::Drag { dx: -70.0 }));
+        assert_eq!(tr.moved(400.0, 215.0, ms(148)), Some(Gesture::Drag { dx: -170.0 }));
         match tr.up() {
             Some(Gesture::Release { dx, vx, .. }) => {
-                assert!(dx == -200.0 && vx < -2.0, "dx {dx}, vx {vx}")
+                assert!(dx == -170.0 && vx < -2.0, "dx {dx}, vx {vx}")
             }
             g => panic!("{g:?}"),
         }
@@ -221,7 +226,7 @@ mod tests {
         // wieder zurück zum Start gewischt: bleibt Wischen (kein Knopf beim Loslassen)
         tr.moved(400.0, 100.0, ms(300));
         tr.moved(300.0, 100.0, ms(320));
-        assert_eq!(tr.moved(398.0, 100.0, ms(340)), Some(Gesture::Drag { dx: -2.0 }));
+        assert_eq!(tr.moved(398.0, 100.0, ms(340)), Some(Gesture::Drag { dx: 0.0 }));
         assert!(matches!(tr.up(), Some(Gesture::Release { .. })));
     }
 }
