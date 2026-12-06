@@ -88,6 +88,7 @@ try {
     $pos = 0L
     $buf = New-Object byte[] 4194304
     $last = Get-Date
+    $mbr = $null   # erster Sektor (Partitionstabelle) wird erst am Ende geschrieben, sonst bindet Windows Laufwerke ein und sperrt den Rest
     try {
         while ($true) {
             $got = 0
@@ -95,6 +96,7 @@ try {
             if ($got -eq 0) { break }
             $w = [int]([math]::Ceiling($got / 512.0) * 512)
             if ($w -gt $got) { [Array]::Clear($buf, $got, $w - $got) }
+            if ($pos -eq 0) { $mbr = New-Object byte[] 512; [Array]::Copy($buf, 0, $mbr, 0, 512); [Array]::Clear($buf, 0, 512) }
             try { $out.Write($buf, 0, $w) } catch { throw "Schreiben bei $([math]::Round($pos / 1MB)) MB fehlgeschlagen: $($_.Exception.Message)" }
             $pos += $w
             if (((Get-Date) - $last).TotalSeconds -ge 1) {
@@ -103,6 +105,7 @@ try {
             }
             if ($got -lt $buf.Length) { break }
         }
+        if ($mbr) { $out.Seek(0, [IO.SeekOrigin]::Begin) | Out-Null; $out.Write($mbr, 0, 512) }
         $out.Flush($true)
     } finally { $out.Dispose(); $gs.Dispose(); $in.Dispose() }
     Write-Progress -Activity "Schreibe auf die SD-Karte" -Completed
