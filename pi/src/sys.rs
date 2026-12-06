@@ -192,48 +192,88 @@ async fn online() -> bool {
         .any(|l| (l.starts_with("wifi:") || l.starts_with("ethernet:")) && l.ends_with(":connected"))
 }
 
+/// SSID eines gespeicherten Profils
+async fn profile_ssid(name: &str) -> String {
+    run("nmcli", &["-g", "802-11-wireless.ssid", "con", "show", name]).await.unwrap_or_default().trim().to_string()
+}
+
+/// Gerade sichtbare WLAN-Namen (nach frischem Scan)
+async fn visible_ssids() -> Vec<String> {
+    let _ = run("nmcli", &["dev", "wifi", "rescan"]).await; // darf scheitern (zu oft hintereinander)
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    run("nmcli", &["-t", "-f", "SSID", "dev", "wifi", "list"])
+        .await
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.replace("\\:", ":"))
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
 /// Wächter: Ohne Netz baut er die Verbindung selbst wieder auf, statt zu warten, bis jemand den Pi neu startet.
-/// Nach 1 Min.: Profil neu verbinden (fehlt es, aus der Sicherung wiederherstellen). Nach 5 Min.: WLAN aus und an.
-/// Nach 10 Min.: NetworkManager neu starten. Danach von vorn.
+/// Jede Minute ohne Netz: WLAN neu suchen und jedes gespeicherte WLAN, das in Reichweite ist, verbinden
+/// (fehlen alle Profile, aus der Sicherung wiederherstellen). Nach 5 Min.: zusätzlich WLAN aus und an.
+/// Nach 10 Min.: NetworkManager neu starten. Danach von vorn, die Minutenversuche laufen immer weiter.
 pub async fn wifi_watchdog() {
     let mut down_since: Option<std::time::Instant> = None;
+    let mut last_try: Option<std::time::Instant> = None;
     let mut step = 0u8;
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         if online().await {
             if down_since.take().is_some() {
                 tracing::info!("Netz wieder da");
                 let _ = run("/usr/local/sbin/ida-wifi-keep", &["save"]).await;
             }
+            last_try = None;
             step = 0;
             continue;
         }
         let since = *down_since.get_or_insert_with(std::time::Instant::now);
         let mins = since.elapsed().as_secs() / 60;
-        if mins >= 1 && step == 0 {
+        if mins >= 5 && step == 0 {
             step = 1;
-            let profiles = wifi_profiles().await;
-            tracing::warn!("Kein Netz seit 1 Min., verbinde neu ({} WLAN-Profile)", profiles.len());
-            if profiles.is_empty() {
-                let _ = run("/usr/local/sbin/ida-wifi-keep", &[]).await;
-            }
-            for p in profiles {
-                if run("nmcli", &["con", "up", &p]).await.is_ok() {
-                    break;
-                }
-            }
-        } else if mins >= 5 && step == 1 {
-            step = 2;
             tracing::warn!("Kein Netz seit 5 Min., WLAN aus und an");
             let _ = run("nmcli", &["radio", "wifi", "off"]).await;
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let _ = run("rfkill", &["unblock", "wifi"]).await;
             let _ = run("nmcli", &["radio", "wifi", "on"]).await;
-        } else if mins >= 10 && step == 2 {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        } else if mins >= 10 && step == 1 {
             tracing::warn!("Kein Netz seit 10 Min., starte NetworkManager neu");
             let _ = run("systemctl", &["restart", "NetworkManager"]).await;
-            down_since = None;
+            down_since = Some(std::time::Instant::now());
+            last_try = Some(std::time::Instant::now()); // NM erst mal selbst verbinden lassen
             step = 0;
+            continue;
+        }
+        // Jede Minute: suchen und verbinden
+        if since.elapsed().as_secs() < 60 || last_try.is_some_and(|t| t.elapsed().as_secs() < 60) {
+            continue;
+        }
+        last_try = Some(std::time::Instant::now());
+        let profiles = wifi_profiles().await;
+        if profiles.is_empty() {
+            tracing::warn!("Kein Netz und keine WLAN-Profile, stelle aus der Sicherung wieder her");
+            let _ = run("/usr/local/sbin/ida-wifi-keep", &[]).await;
+            continue;
+        }
+        let visible = visible_ssids().await;
+        let mut tried = false;
+        for p in &profiles {
+            let ssid = profile_ssid(p).await;
+            let ssid = if ssid.is_empty() { p.clone() } else { ssid };
+            if !visible.iter().any(|v| *v == ssid) {
+                continue;
+            }
+            tried = true;
+            tracing::info!("Kein Netz seit {} Min., verbinde mit „{ssid}“", mins.max(1));
+            if run("nmcli", &["--wait", "30", "con", "up", p]).await.is_ok() {
+                break;
+            }
+        }
+        if !tried {
+            tracing::info!("Kein Netz seit {} Min., kein gespeichertes WLAN in Reichweite ({} sichtbar)", mins.max(1), visible.len());
         }
     }
 }

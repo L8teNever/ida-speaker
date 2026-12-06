@@ -88,7 +88,7 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 - Flashen schreibt immer das ganze Image, normal ohne den NVS-Bereich (0x9000–0xF000): WLAN, Server und Raum bleiben.
   „Alles neu“ schreibt auch den NVS (ohne `erase-flash`, das lief am Pi in einen Timeout).
 - Automatisches Einrichten: erneut nach jeder Änderung von Raum/Server/Schlüssel und nach dem Flashen, mit Pausen statt Aufgeben.
-- WLAN: Stromsparen aus, Profile geben nie auf, Wächter verbindet selbst neu; das Systemlog bleibt über Neustarts erhalten.
+- WLAN: Stromsparen aus, Profile geben nie auf. Ohne Netz sucht der Wächter jede Minute neu und verbindet jedes gespeicherte WLAN in Reichweite (nach 5 Min. zusätzlich WLAN aus/an, nach 10 Min. NetworkManager neu); das Systemlog bleibt über Neustarts erhalten.
 - Uhr: Google Sans Flex (gerundet, kräftig), Hinweiszeile nur ohne Netzwerk, Hintergrundbeleuchtung nachts gedimmt.
 
 ## Phase 0: Klären, bevor Code entsteht

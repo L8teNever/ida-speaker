@@ -21,6 +21,7 @@ const LOG_LINES: usize = 300;
 
 static HOLD: AtomicBool = AtomicBool::new(false); // true: Port freigeben (Flashen)
 static OPEN: AtomicBool = AtomicBool::new(false); // Port ist gerade offen
+static HANDLES: AtomicBool = AtomicBool::new(false); // Dateigriffe auf den Port bestehen noch (erst nach drop false)
 static OPENS: AtomicU64 = AtomicU64::new(0); // zählt jedes Öffnen und jeden Neustart des Boards ("ready")
 static LAST_RX: AtomicU64 = AtomicU64::new(0); // ms seit Programmstart, letzte Zeile vom Board
 static ASK: Mutex<()> = Mutex::new(()); // immer nur eine Anfrage zugleich
@@ -145,7 +146,8 @@ pub fn log_lines() -> Vec<String> {
 pub fn release() {
     HOLD.store(true, Ordering::SeqCst);
     let start = Instant::now();
-    while OPEN.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+    // Auf die echten Dateigriffe warten, nicht nur auf OPEN: sonst hält der Pi den Port noch (Lock), wenn espflash startet
+    while (OPEN.load(Ordering::SeqCst) || HANDLES.load(Ordering::SeqCst)) && start.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -391,6 +393,7 @@ pub fn spawn(find: fn() -> Option<String>, on_ring: impl Fn(&Value) + Send + 'st
                     let (stop, failed) = (stop.clone(), failed.clone());
                     std::thread::Builder::new().name("usb-tx".into()).spawn(move || writer(wport, stop, failed)).expect("usb-tx")
                 };
+                HANDLES.store(true, Ordering::SeqCst);
                 OPENS.fetch_add(1, Ordering::SeqCst);
                 OPEN.store(true, Ordering::SeqCst);
                 emit(Event::Opened);
@@ -425,6 +428,7 @@ pub fn spawn(find: fn() -> Option<String>, on_ring: impl Fn(&Value) + Send + 'st
                 OUT_CV.notify_all();
                 let _ = w.join();
                 drop(port);
+                HANDLES.store(false, Ordering::SeqCst);
                 clear_out();
                 emit(Event::Closed);
                 if let Some(e) = err {

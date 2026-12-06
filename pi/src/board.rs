@@ -182,7 +182,18 @@ async fn wait_port(log: &impl Fn(String)) -> Result<String, String> {
 
 async fn espflash_write(port: &str, offset: usize, path: &str) -> Result<String, String> {
     let off = format!("{offset:#x}");
-    crate::sys::run("espflash", &["write-bin", "--skip-update-check", "--port", port, "--chip", "esp32s3", &off, path]).await
+    let args = ["write-bin", "--skip-update-check", "--port", port, "--chip", "esp32s3", &off, path];
+    // Port kurz noch belegt (Lock)? Dann ein paar Mal nachfassen statt gleich abzubrechen.
+    let mut tries = 0;
+    loop {
+        match crate::sys::run("espflash", &args).await {
+            Err(e) if tries < 5 && (e.contains("exclusive lock") || e.contains("Failed to open serial port")) => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Firmware laden und flashen. `log` bekommt jede Meldung (für die Seite).
