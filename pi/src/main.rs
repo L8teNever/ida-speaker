@@ -309,7 +309,6 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     if !a.pager.resting_on(pages::PageId::Media, now) {
         return menu::Action::None;
     }
-    let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else { return menu::Action::None };
     if screen::hit_playlists(w, h, tap.x, tap.y) {
         tracing::info!("Display: Playlists");
         a.menu = Some(menu::Menu::library(now));
@@ -317,6 +316,14 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         return menu::Action::None;
     }
     let Some(b) = screen::hit(w, h, tap.x, tap.y) else { return menu::Action::None };
+    let Some(m) = a.media.as_mut().filter(|m| media_shown(m, now)) else {
+        // nichts läuft: Play holt die letzte Wiedergabe auf diesen Raum
+        if b == screen::Button::Toggle {
+            tracing::info!("Display: Wiedergabe starten");
+            usb::send_up(&json!({"type": "media", "action": "play"}));
+        }
+        return menu::Action::None;
+    };
     let action = match b {
         screen::Button::Prev => "prev",
         screen::Button::Next => "next",
@@ -699,6 +706,10 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     lyrics::Lookup::Missing(_) => ("Kein Songtext gefunden", &[], None, false),
                 };
                 dirty |= page_lyrics.set_lyrics(&screen::LyricsView { title: &m.track, clock: &hhmm, lines, cur: cur_line, synced, status });
+            }
+            if media.is_none() {
+                // nichts läuft: Spotify-Seite zum Starten (Play oder Playlists)
+                dirty |= page_media.set_media(&screen::MediaView { track: "", artist: "Play oder Playlists", playing: false, position_ms: 0, duration_ms: 0, cover: None, clock: &hhmm });
             }
             // Lautstärke-Anzeige: Balken gleitet zum neuen Wert
             // (ausgeblendet folgt er dem Wert, damit er beim Einblenden vom alten Stand losgleitet)

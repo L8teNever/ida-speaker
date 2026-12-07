@@ -45,8 +45,9 @@ pub fn list(timer: bool, media: bool) -> Vec<PageId> {
     if timer {
         v.push(PageId::Timer);
     }
+    // Spotify gibt es immer (von dort lässt sich Musik starten), den Songtext nur, solange ein Lied da ist
+    v.push(PageId::Media);
     if media {
-        v.push(PageId::Media);
         v.push(PageId::Lyrics);
     }
     v
@@ -144,7 +145,9 @@ impl Pager {
             self.slide = None;
         }
         let fresh = |p: PageId| list.contains(&p) && !self.last.contains(&p);
-        if fresh(PageId::Media) {
+        // Musik kommt oder geht: zu erkennen an der Songtext-Seite
+        let gone = self.last.contains(&PageId::Lyrics) && !list.contains(&PageId::Lyrics);
+        if fresh(PageId::Lyrics) {
             self.return_to = None;
             self.go(list, PageId::Media, w, now);
         } else if fresh(PageId::Timer) {
@@ -153,13 +156,17 @@ impl Pager {
             self.go(list, PageId::Timer, w, now);
         }
         if !list.contains(&self.cur) {
-            // Seite ist weg (Timer abgelaufen, Musik aus): zur Spotify-Seite, wenn es sie gibt, sonst zur Uhr
-            let to = if list.contains(&PageId::Media) { PageId::Media } else { PageId::Clock };
+            // Seite ist weg (Timer abgelaufen, Songtext ohne Lied): mit Musik zu Spotify, vom Songtext auch, sonst zur Uhr
+            let to = if list.contains(&PageId::Lyrics) || self.cur == PageId::Lyrics { PageId::Media } else { PageId::Clock };
             let from = if Self::idx(&self.last, self.cur) > Self::idx(list, to) { 1.0 } else { -1.0 };
             self.cur = to;
             self.drag = None;
             self.slide = Some((from * 0.6, now));
             self.return_to = None;
+        }
+        // Musik ist aus und die Spotify-Seite steht noch da: nach einer Weile zurück zur Uhr
+        if gone && self.cur == PageId::Media {
+            self.return_to = Some((PageId::Clock, now + AUTO_RETURN));
         }
         if let Some((to, at)) = self.return_to
             && now >= at
@@ -228,7 +235,7 @@ mod tests {
 
     #[test]
     fn seitenliste() {
-        assert_eq!(list(false, false), vec![PageId::Clock]);
+        assert_eq!(list(false, false), vec![PageId::Clock, PageId::Media], "Spotify gibt es auch ohne Musik");
         assert_eq!(list(true, true), vec![PageId::Clock, PageId::Timer, PageId::Media, PageId::Lyrics]);
         assert_eq!(list(false, true), vec![PageId::Clock, PageId::Media, PageId::Lyrics]);
     }
@@ -297,6 +304,27 @@ mod tests {
         assert!(q.return_to.is_none());
         assert_eq!(PageId::from_name("Spotify"), Some(PageId::Media));
         assert_eq!(PageId::from_name("nix"), None);
+    }
+
+    #[test]
+    fn musik_aus_spotify_bleibt_erst() {
+        let now = Instant::now();
+        let mut p = Pager::default();
+        p.update(&list(false, false), W, now);
+        assert_eq!(p.cur, PageId::Clock, "ohne Musik kein Sprung zu Spotify");
+        let an = list(false, true);
+        p.update(&an, W, now);
+        assert_eq!(p.cur, PageId::Media);
+        let aus = list(false, false);
+        p.update(&aus, W, now);
+        assert_eq!(p.cur, PageId::Media);
+        p.update(&aus, W, now + AUTO_RETURN + Duration::from_secs(1));
+        assert_eq!(p.cur, PageId::Clock, "später zurück zur Uhr");
+        // selbst hingewischt ohne Musik: bleibt
+        p.drag(&aus, -300.0, W, now);
+        p.release(&aus, -300.0, 0.0, W, now);
+        p.update(&aus, W, now + AUTO_RETURN * 3);
+        assert_eq!(p.cur, PageId::Media);
     }
 
     #[test]
