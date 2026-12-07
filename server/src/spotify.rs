@@ -174,10 +174,24 @@ fn artists(t: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
+/// Kleinstes Bild, das für die Vorschau in der Liste reicht (ab 60 px). Eigene Playlist-Bilder haben oft
+/// keine Größenangabe, dann das letzte der Liste (Spotify sortiert von groß nach klein).
+fn thumb(images: &serde_json::Value) -> &str {
+    let Some(a) = images.as_array() else {
+        return "";
+    };
+    a.iter()
+        .filter(|i| i["width"].as_u64().is_some_and(|w| w >= 60))
+        .min_by_key(|i| i["width"].as_u64())
+        .or_else(|| a.last())
+        .and_then(|i| i["url"].as_str())
+        .unwrap_or("")
+}
+
 fn track_item(t: &serde_json::Value) -> Option<serde_json::Value> {
     let (name, uri) = (t["name"].as_str()?, t["uri"].as_str()?);
     Some(
-        serde_json::json!({"name": name, "sub": artists(t), "uri": uri, "id": t["id"].as_str().unwrap_or(""), "kind": "track"}),
+        serde_json::json!({"name": name, "sub": artists(t), "uri": uri, "id": t["id"].as_str().unwrap_or(""), "kind": "track", "cover": thumb(&t["album"]["images"])}),
     )
 }
 
@@ -194,7 +208,7 @@ fn playlist_item(p: &serde_json::Value) -> Option<serde_json::Value> {
             .to_string()
     });
     Some(
-        serde_json::json!({"name": name, "sub": sub, "uri": uri, "id": p["id"].as_str().unwrap_or(""), "kind": "playlist"}),
+        serde_json::json!({"name": name, "sub": sub, "uri": uri, "id": p["id"].as_str().unwrap_or(""), "kind": "playlist", "cover": thumb(&p["images"])}),
     )
 }
 
@@ -465,6 +479,11 @@ mod tests {
         let r = reply_items("search", "", &se);
         assert_eq!(r["items"].as_array().unwrap().len(), 2);
         assert_eq!(r["items"][1]["kind"], "track");
+        assert_eq!(r["items"][1]["cover"], "", "ohne Bild leer");
+        let img = json!([{"url": "gross", "width": 640}, {"url": "mittel", "width": 300}, {"url": "klein", "width": 64}]);
+        assert_eq!(thumb(&img), "klein");
+        assert_eq!(thumb(&json!([{"url": "eigen", "width": null}])), "eigen");
+        assert_eq!(thumb(&json!(null)), "");
     }
 
     #[test]

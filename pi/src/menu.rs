@@ -3,7 +3,7 @@
 //! und den Pi neu starten. Das Menü selbst rechnet nur (Seiten, Knöpfe, Tastatur); was ein Knopf auslöst,
 //! erledigt main.rs (`Action`).
 
-use crate::screen::Renderer;
+use crate::screen::{Cover, Renderer};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -75,7 +75,12 @@ pub struct LibItem {
     pub id: String,
     /// playlist oder track
     pub kind: String,
+    /// Adresse des Vorschaubilds (leer = keins)
+    pub cover: String,
 }
+
+/// Geladene Vorschaubilder der Listen, nach Adresse
+pub type Thumbs = std::collections::HashMap<String, std::sync::Arc<Cover>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LibView {
@@ -169,7 +174,7 @@ impl Lib {
         let s = |i: &serde_json::Value, k: &str| i[k].as_str().unwrap_or("").to_string();
         let items: Vec<LibItem> = v["items"]
             .as_array()
-            .map(|a| a.iter().map(|i| LibItem { name: s(i, "name"), sub: s(i, "sub"), uri: s(i, "uri"), id: s(i, "id"), kind: s(i, "kind") }).collect())
+            .map(|a| a.iter().map(|i| LibItem { name: s(i, "name"), sub: s(i, "sub"), uri: s(i, "uri"), id: s(i, "id"), kind: s(i, "kind"), cover: s(i, "cover") }).collect())
             .unwrap_or_default();
         if kind == "playlists" {
             self.root = items.clone();
@@ -724,6 +729,7 @@ fn label(m: &Menu, b: Btn) -> String {
 
 /// Was das Menü an Infos braucht (aus dem Status, wie auf der Verwaltungsseite)
 pub struct Info<'a> {
+    pub thumbs: &'a Thumbs,
     /// Zeilen „Bezeichnung – Wert“ für die Übersicht
     pub lines: &'a [(String, String)],
     /// letzte Zeilen des laufenden Vorgangs (Flashen)
@@ -737,9 +743,32 @@ const BG_ACCENT: u32 = 0x1f6feb;
 const BG_WARN: u32 = 0xb3261e;
 const GRAY: u32 = 0x9a9a9a;
 
+/// Vorschaubild einer Zeile; ohne Bild eine Note, bei den Lieblingssongs ein Herz
+fn draw_thumb(r: &mut Renderer, it: &LibItem, cover: Option<&std::sync::Arc<Cover>>, x: f32, y: f32, size: f32) {
+    if let Some(c) = cover {
+        r.draw_cover(c, x, y, size, 8.0);
+        return;
+    }
+    let (cx, cy, u) = (x + size / 2.0, y + size / 2.0, size / 10.0);
+    if it.id == "liked" {
+        r.fill_rrect(x, y, size, size, 8.0, 0x4b2fa8);
+        for side in [-1.0, 1.0] {
+            r.fill_rrect(cx + side * 1.2 * u - 1.45 * u, cy - 2.4 * u, 2.9 * u, 2.9 * u, 1.45 * u, 0xffffff);
+        }
+        r.fill_tri([(cx - 2.5 * u, cy - 0.4 * u), (cx + 2.5 * u, cy - 0.4 * u), (cx, cy + 2.6 * u)], 0xffffff);
+    } else {
+        r.fill_rrect(x, y, size, size, 8.0, 0x2a2a2a);
+        r.fill_rrect(cx - 2.2 * u, cy + 0.8 * u, 2.6 * u, 2.0 * u, u, 0x777777);
+        r.fill_rrect(cx - 0.1 * u, cy - 2.8 * u, 0.7 * u, 4.6 * u, 0.3 * u, 0x777777);
+        r.fill_rrect(cx - 0.1 * u, cy - 2.8 * u, 2.4 * u, 1.1 * u, 0.4 * u, 0x777777);
+    }
+}
+
 /// Menü bildschirmfüllend zeichnen. Liefert true, wenn sich etwas geändert hat.
 pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
-    let key = format!("menu|{}|{:?}|{:?}|{}", m.key(), info.lines, info.job, info.ssid);
+    // neu zeichnen, sobald weitere Vorschaubilder der Liste da sind
+    let loaded = m.lib.items.iter().filter(|i| info.thumbs.contains_key(&i.cover)).count();
+    let key = format!("menu|{}|{:?}|{:?}|{}|{loaded}", m.key(), info.lines, info.job, info.ssid);
     if r.key == key {
         return false;
     }
@@ -776,8 +805,15 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
             let Btn::LibItem(i) = b else { continue };
             let it = &m.lib.items[i];
             r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, BG_BTN);
-            r.text(&it.name, 22.0, rc.x + 18.0, rc.y + 28.0, 0xffffff, 0, rc.w - 36.0);
-            r.text(&it.sub, 17.0, rc.x + 18.0, rc.y + 50.0, GRAY, 0, rc.w - 36.0);
+            let mut x = rc.x + 18.0;
+            if matches!(it.kind.as_str(), "playlist" | "track") {
+                let size = rc.h - 8.0;
+                draw_thumb(r, it, info.thumbs.get(&it.cover), rc.x + 4.0, rc.y + 4.0, size);
+                x = rc.x + size + 18.0;
+            }
+            let tw = rc.x + rc.w - 18.0 - x;
+            r.text(&it.name, 22.0, x, rc.y + 28.0, 0xffffff, 0, tw);
+            r.text(&it.sub, 17.0, x, rc.y + 50.0, GRAY, 0, tw);
         }
         for y in 0..TOP as usize {
             let row = y * r.w;
@@ -997,7 +1033,7 @@ mod tests {
     #[test]
     fn geraete_stern_prozent_ordnen() {
         let now = Instant::now();
-        let item = |name: &str, id: &str, kind: &str, sub: &str| LibItem { name: name.into(), sub: sub.into(), uri: String::new(), id: id.into(), kind: kind.into() };
+        let item = |name: &str, id: &str, kind: &str, sub: &str| LibItem { name: name.into(), sub: sub.into(), uri: String::new(), id: id.into(), kind: kind.into(), cover: String::new() };
         let mut m = Menu::smart(LibView::Devices, now);
         m.lib.set_devices(vec![item("Bett", "light.bett", "dim", "An · 40 %"), item("PC", "switch.pc", "device", "Aus")], "", true);
         assert_eq!(press(&mut m, Btn::LibItem(0)), Action::HomeToggle("light.bett".into()));
@@ -1115,7 +1151,7 @@ mod tests {
         let mut r = Renderer::new(800, 480);
         let mut m = Menu::new(Instant::now());
         let lines = vec![("Station".to_string(), "0.5.0".to_string())];
-        let info = Info { lines: &lines, job: &[], ssid: "" };
+        let info = Info { thumbs: &Thumbs::new(), lines: &lines, job: &[], ssid: "" };
         assert!(draw(&mut r, &m, &info));
         assert!(!draw(&mut r, &m, &info), "ohne Änderung nicht neu zeichnen");
         m.page = Page::Keyboard(Purpose::Room);
@@ -1129,7 +1165,7 @@ mod tests {
         let mut r = Renderer::new(800, 480);
         let m = Menu::new(Instant::now());
         let lines = vec![("Station".to_string(), "0.6.1".to_string()), ("Raum".to_string(), "simon".to_string())];
-        draw(&mut r, &m, &Info { lines: &lines, job: &[], ssid: "" });
+        draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &[], ssid: "" });
         r.set_clock("19:32", "", 255);
         let mut clean = Renderer::new(800, 480);
         clean.set_clock("19:32", "", 255);
@@ -1164,7 +1200,7 @@ mod bilder {
         pages.push(("update", m.clone()));
         for (name, m) in pages {
             let mut r = Renderer::new(800, 480);
-            draw(&mut r, &m, &Info { lines: &lines, job: &job, ssid: "FRITZ!Box WLAN 7170" });
+            draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &job, ssid: "FRITZ!Box WLAN 7170" });
             let mut out = format!("P6 800 480 255\n").into_bytes();
             for p in &r.buf { out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
             std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();

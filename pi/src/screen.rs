@@ -506,7 +506,7 @@ impl Renderer {
     }
 
     /// Cover (beliebige Größe) weich skaliert und mit runden Ecken an (x, y) in der Größe `size` zeichnen
-    fn draw_cover(&mut self, c: &Cover, x: f32, y: f32, size: f32, r: f32) {
+    pub(crate) fn draw_cover(&mut self, c: &Cover, x: f32, y: f32, size: f32, r: f32) {
         let s = size.round() as i32;
         for py in 0..s {
             for px in 0..s {

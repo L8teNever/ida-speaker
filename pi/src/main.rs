@@ -73,6 +73,8 @@ struct Inner {
     cal: cal::Cal,
     /// Cover zum aktuellen Lied (wird nachgeladen)
     cover: Option<Arc<screen::Cover>>,
+    /// Vorschaubilder für Playlists und Lieder in den Listen
+    thumbs: Arc<menu::Thumbs>,
     /// Nachts: Display an bis (nach Antippen)
     touch_until: Option<Instant>,
     /// Display an bis (von IDA: „zeig das bis …“), Unix-Zeit in Sekunden
@@ -216,6 +218,12 @@ fn on_station_msg(app: &App, v: &Value) {
             let mut a = app.lock().unwrap();
             if let Some(m) = a.menu.as_mut().filter(|m| m.page == menu::Page::Library) {
                 m.lib.apply(v);
+                let urls = missing_thumbs(&mut a);
+                if !urls.is_empty()
+                    && let Ok(rt) = tokio::runtime::Handle::try_current()
+                {
+                    rt.spawn(load_thumbs(app.clone(), urls));
+                }
             }
         }
         Some("calendar") => app.lock().unwrap().cal.apply(v, now),
@@ -249,7 +257,6 @@ fn on_station_msg(app: &App, v: &Value) {
     }
 }
 
-/// Cover laden und dekodieren; kommt es zu spät (anderes Lied), wird es verworfen
 /// Songtext holen und, wenn noch dasselbe Lied läuft, merken
 async fn load_lyrics(app: App, key: String, artist: String, track: String, duration_ms: u64) {
     let r = lyrics::fetch(&artist, &track, duration_ms).await;
@@ -267,20 +274,66 @@ async fn load_lyrics(app: App, key: String, artist: String, track: String, durat
     };
 }
 
-async fn load_cover(app: App, url: String) {
-    let got = async {
-        let r = reqwest::Client::new().get(&url).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
-        if !r.status().is_success() {
-            return Err(format!("HTTP {}", r.status()));
-        }
-        let b = r.bytes().await.map_err(|e| e.to_string())?;
-        if b.len() > 4 << 20 {
-            return Err("Cover zu groß".into());
-        }
-        let u = url.clone();
-        tokio::task::spawn_blocking(move || screen::decode_cover(&u, &b, 320)).await.map_err(|e| e.to_string())?
+/// So viele Vorschaubilder bleiben höchstens im Speicher (je rund 40 KB)
+const THUMBS_MAX: usize = 400;
+
+/// Vorschaubilder der offenen Liste, die noch fehlen. Wird der Speicher voll, bleiben nur die der
+/// offenen Liste und der gemerkten Playlists.
+fn missing_thumbs(a: &mut Inner) -> Vec<String> {
+    let Some(m) = a.menu.as_ref() else { return Vec::new() };
+    if a.thumbs.len() > THUMBS_MAX {
+        let keep: std::collections::HashSet<&str> = m.lib.items.iter().chain(&m.lib.root).map(|i| i.cover.as_str()).collect();
+        Arc::make_mut(&mut a.thumbs).retain(|url, _| keep.contains(url.as_str()));
     }
-    .await;
+    let mut seen = std::collections::HashSet::new();
+    m.lib
+        .items
+        .iter()
+        .map(|i| &i.cover)
+        .filter(|u| u.starts_with("https://") && !a.thumbs.contains_key(*u) && seen.insert(*u))
+        .cloned()
+        .collect()
+}
+
+/// Vorschaubilder laden, vier gleichzeitig, in Reihenfolge der Liste
+async fn load_thumbs(app: App, urls: Vec<String>) {
+    use futures_util::StreamExt;
+    let client = reqwest::Client::new();
+    futures_util::stream::iter(urls)
+        .map(|url| {
+            let client = client.clone();
+            async move { (fetch_cover(&client, &url, 104).await, url) }
+        })
+        .buffered(4)
+        .for_each(|(got, url)| {
+            match got {
+                Ok(c) => {
+                    Arc::make_mut(&mut app.lock().unwrap().thumbs).insert(url, Arc::new(c));
+                }
+                Err(e) => tracing::warn!("Vorschaubild {url}: {e}"),
+            }
+            std::future::ready(())
+        })
+        .await;
+}
+
+/// Bild holen und auf höchstens `max` Pixel dekodieren
+async fn fetch_cover(client: &reqwest::Client, url: &str, max: usize) -> Result<screen::Cover, String> {
+    let r = client.get(url).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("HTTP {}", r.status()));
+    }
+    let b = r.bytes().await.map_err(|e| e.to_string())?;
+    if b.len() > 4 << 20 {
+        return Err("Cover zu groß".into());
+    }
+    let u = url.to_string();
+    tokio::task::spawn_blocking(move || screen::decode_cover(&u, &b, max)).await.map_err(|e| e.to_string())?
+}
+
+/// Cover laden und dekodieren; kommt es zu spät (anderes Lied), wird es verworfen
+async fn load_cover(app: App, url: String) {
+    let got = fetch_cover(&reqwest::Client::new(), &url, 320).await;
     match got {
         Ok(c) => {
             let mut a = app.lock().unwrap();
@@ -342,7 +395,7 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
                     .into_iter()
                     .map(|e| {
                         let sub = if e.location.is_empty() { cal::time_label(e) } else { format!("{} · {}", cal::time_label(e), e.location) };
-                        menu::LibItem { name: e.title.clone(), sub, uri: String::new(), id: String::new(), kind: "event".into() }
+                        menu::LibItem { name: e.title.clone(), sub, uri: String::new(), id: String::new(), kind: "event".into(), cover: String::new() }
                     })
                     .collect();
                 a.menu = Some(menu::Menu::day(format!("{}, {}", cal::WEEKDAYS[i.min(6)], cal::short(day)), items, now));
@@ -416,6 +469,7 @@ fn save_favorites(text: String) {
 fn smart_menu(a: &mut Inner) {
     let Some(m) = a.menu.as_mut() else { return };
     let item = |d: smart::Device, fav: bool| menu::LibItem {
+        cover: String::new(),
         name: d.name.clone(),
         sub: d.label(),
         uri: if fav { "fav".into() } else { String::new() },
@@ -804,14 +858,14 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 if a.menu.as_ref().is_some_and(|m| now.saturating_duration_since(m.last) > menu::IDLE_CLOSE) {
                     a.menu = None;
                 }
-                a.menu.clone().map(|m| (m, menu_lines(&a.status), a.job.clone()))
+                a.menu.clone().map(|m| (m, menu_lines(&a.status), a.job.clone(), a.thumbs.clone()))
             };
-            if let Some((m, lines, job)) = menu_view {
+            if let Some((m, lines, job, thumbs)) = menu_view {
                 if let Some(b) = backlight.as_mut() {
                     b.set(menu::bright());
                 }
                 let ssid = a_ssid(&lines);
-                if menu::draw(&mut r, &m, &menu::Info { lines: &lines, job: &job, ssid: &ssid }) {
+                if menu::draw(&mut r, &m, &menu::Info { thumbs: &thumbs, lines: &lines, job: &job, ssid: &ssid }) {
                     fb.blit(&r.buf, r.w, r.h);
                 }
                 lit = true;
