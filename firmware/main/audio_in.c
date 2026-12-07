@@ -25,8 +25,76 @@ static esp_afe_sr_data_t *s_data;
 static audio_wake_cb_t s_on_wake;
 static audio_pcm_cb_t s_on_pcm;
 static audio_stop_cb_t s_on_stop;
+static audio_heard_cb_t s_on_heard;
 static volatile bool s_streaming;
 static volatile bool s_wake_enabled = true;
+
+// Songtext-Abgleich der Station: Auf dem rohen Mikrofon (vor dem Echo-Filter, der den eigenen Lautsprecher
+// herausrechnet) auf den Messton von 2000 Hz warten. Gemeldet wird, wann er anfing.
+#define LISTEN_WINDOW 128                 // 8 ms
+#define LISTEN_COEFF 1.41421356f          // 2*cos(2*pi*2000/16000)
+#define LISTEN_MIN_RMS 60.0f
+static volatile int64_t s_listen_until;   // 0 = aus
+static volatile int64_t s_heard_at;       // 0 = nichts Neues
+static int s_listen_hits;
+static int64_t s_listen_onset;
+
+// Anteil des Fensters, der auf 2000 Hz liegt (reiner Ton = 1)
+static bool is_tone(const int16_t *buf, int nch, int ch, int from)
+{
+    float s1 = 0, s2 = 0, energy = 0;
+    for (int i = from; i < from + LISTEN_WINDOW; i++) {
+        float v = buf[i * nch + ch];
+        float s0 = v + LISTEN_COEFF * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+        energy += v * v;
+    }
+    if (energy < LISTEN_MIN_RMS * LISTEN_MIN_RMS * LISTEN_WINDOW) {
+        return false;
+    }
+    float power = s1 * s1 + s2 * s2 - LISTEN_COEFF * s1 * s2;
+    return 2.0f * power / (LISTEN_WINDOW * energy) > 0.4f;
+}
+
+static void listen_feed(const int16_t *buf, int chunk, int nch)
+{
+    int64_t now = esp_timer_get_time(); // Ende des Blocks
+    if (now > s_listen_until) {
+        s_listen_until = 0;
+        return;
+    }
+    for (int from = 0; from + LISTEN_WINDOW <= chunk; from += LISTEN_WINDOW) {
+        bool hit = false;
+        for (int c = 0; c < nch && BOARD_MIC_FORMAT[c]; c++) {
+            hit |= BOARD_MIC_FORMAT[c] == 'M' && is_tone(buf, nch, c, from);
+        }
+        if (!hit) {
+            s_listen_hits = 0;
+            continue;
+        }
+        if (s_listen_hits++ == 0) {
+            s_listen_onset = now - (int64_t)(chunk - from) * 1000000 / BOARD_RATE;
+        }
+        if (s_listen_hits >= 3) {
+            s_heard_at = s_listen_onset;
+            s_listen_until = 0;
+            return;
+        }
+    }
+}
+
+void audio_in_listen(int ms)
+{
+    s_listen_hits = 0;
+    s_heard_at = 0;
+    s_listen_until = esp_timer_get_time() + (int64_t)ms * 1000;
+}
+
+void audio_in_set_heard_cb(audio_heard_cb_t on_heard)
+{
+    s_on_heard = on_heard;
+}
 
 // Pegel-Messung (nur Summen, ausgewertet in audio_in_stats_json)
 #define STATS_MAX_CH 8
@@ -72,6 +140,9 @@ static void feed_task(void *arg)
             }
             s_raw_n += chunk;
             taskEXIT_CRITICAL(&s_stats_lock);
+            if (s_listen_until) {
+                listen_feed(buf, chunk, nch);
+            }
             s_afe->feed(s_data, buf);
         } else {
             vTaskDelay(pdMS_TO_TICKS(10));
@@ -99,6 +170,14 @@ static void fetch_task(void *arg)
         afe_fetch_result_t *res = s_afe->fetch(s_data);
         if (!res || res->ret_value == ESP_FAIL) {
             continue;
+        }
+        // Messton gehört: von hier melden (Task mit genug Stack zum Senden)
+        if (s_heard_at) {
+            int ago = (int)((esp_timer_get_time() - s_heard_at) / 1000);
+            s_heard_at = 0;
+            if (s_on_heard) {
+                s_on_heard(ago);
+            }
         }
         // Pausieren/Fortsetzen nur hier, im selben Task wie fetch()
         bool want_pause = s_streaming || !s_wake_enabled;

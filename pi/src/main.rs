@@ -61,6 +61,9 @@ struct Inner {
     media: Option<Media>,
     /// Songtext zum aktuellen Lied (wird nachgeladen)
     lyrics: lyrics::Lookup,
+    /// Songtext-Abgleich: wann der Messton losging (mit Vorrat im Server) und wann das Board ihn hörte
+    sync_sent: Option<(Instant, u64)>,
+    sync_heard: Option<Instant>,
     /// Fotorahmen
     photos: photos::Photos,
     /// Antwort-Karte: Frage und Antwort des laufenden Gesprächs
@@ -103,6 +106,8 @@ struct Media {
     cover: String,
     duration_ms: u64,
     position_ms: u64,
+    /// so viel Ton liegt noch im Server vor dem Board
+    lag_ms: u64,
     /// wann `position_ms` galt (danach läuft die Zeit weiter, solange es spielt)
     at: Instant,
     /// letzte Änderung (pausiert bleibt der Screen noch eine Weile)
@@ -113,6 +118,15 @@ impl Media {
     fn position(&self, now: Instant) -> u64 {
         let p = if self.playing { self.position_ms + now.saturating_duration_since(self.at).as_millis() as u64 } else { self.position_ms };
         if self.duration_ms > 0 { p.min(self.duration_ms) } else { p }
+    }
+
+    /// Stelle, die man gerade hört (für den Songtext): der Ton kommt später aus dem Lautsprecher, als Spotify zählt
+    fn heard(&self, now: Instant, sync_ms: i32) -> u64 {
+        let p = self.position(now);
+        if !self.playing {
+            return p;
+        }
+        (p as i64 - self.lag_ms as i64 - sync_ms as i64).max(0) as u64
     }
 }
 
@@ -175,6 +189,7 @@ fn on_station_msg(app: &App, v: &Value) {
                 cover: s("cover"),
                 duration_ms: v["duration_ms"].as_u64().unwrap_or(0),
                 position_ms: v["position_ms"].as_u64().unwrap_or(0),
+                lag_ms: v["lag_ms"].as_u64().unwrap_or(200),
                 at: now,
                 changed: now,
             };
@@ -200,6 +215,12 @@ fn on_station_msg(app: &App, v: &Value) {
                 }
             }
             a.media = Some(m);
+        }
+        // Songtext-Abgleich: Messton läuft los (Server) bzw. wurde gehört (Board, vor `ago_ms`)
+        Some("sync") => app.lock().unwrap().sync_sent = Some((now, v["queue_ms"].as_u64().unwrap_or(200))),
+        Some("heard") => {
+            let ago = Duration::from_millis(v["ago_ms"].as_u64().unwrap_or(0).min(1000));
+            app.lock().unwrap().sync_heard = now.checked_sub(ago);
         }
         // Lautstärke: `volume` zeigt die Anzeige oben, `welcome` (beim Verbinden) merkt sich nur den Wert
         Some(t @ ("volume" | "welcome")) => {
@@ -512,6 +533,87 @@ fn today_days() -> i64 {
     cal::days_from_civil(y, m, d)
 }
 
+fn save_sync() {
+    let _ = std::fs::create_dir_all("/var/lib/ida");
+    if let Err(e) = std::fs::write(SYNC_FILE, menu::sync_ms().to_string()) {
+        tracing::warn!("Songtext-Abgleich speichern: {e}");
+    }
+}
+
+/// Aus den Messungen den Wert machen: mindestens zwei, die dicht beieinander liegen (sonst war es Lärm)
+fn sync_value(mut v: Vec<i64>) -> Option<i32> {
+    v.sort_unstable();
+    let best = v.windows(2).filter(|w| w[1] - w[0] <= 120).min_by_key(|w| w[1] - w[0])?;
+    let mid = if v.len() == 3 && v[2] - v[0] <= 240 { v[1] } else { (best[0] + best[1]) / 2 };
+    Some(mid.clamp(menu::SYNC_MIN as i64, menu::SYNC_MAX as i64) as i32)
+}
+
+/// Dreimal: Board hört zu, Player spielt den Messton, gemessen wird die Zeit von der Marke bis zum Mikrofon.
+async fn measure_sync(app: App) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    let (connected, playing) = {
+        let a = app.lock().unwrap();
+        a.media.as_ref().map(|m| (m.running, m.playing)).unwrap_or((false, false))
+    };
+    if !connected {
+        return menu_msg(&app, "Spotify ist hier nicht verbunden");
+    }
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if playing {
+        usb::send_up(&json!({"type": "media", "action": "pause"}));
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (mut values, mut marks) = (Vec::new(), 0);
+    for i in 1..=3 {
+        menu_msg(&app, format!("Messton {i} von 3 …"));
+        {
+            let mut a = app.lock().unwrap();
+            a.sync_sent = None;
+            a.sync_heard = None;
+        }
+        usb::send_frame(usb::frame::JSON_DOWN, br#"{"type":"listen","ms":5000}"#, false);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        usb::send_up(&json!({"type": "sync"}));
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let a = app.lock().unwrap();
+            if a.sync_sent.is_some() && a.sync_heard.is_some() {
+                break;
+            }
+        }
+        let (sent, heard) = {
+            let a = app.lock().unwrap();
+            (a.sync_sent, a.sync_heard)
+        };
+        if let Some((at, queue)) = sent {
+            marks += 1;
+            if let Some(h) = heard.filter(|h| *h > at) {
+                let ms = (h - at).as_millis() as i64 - queue as i64;
+                tracing::info!("Songtext-Abgleich: Messung {i}: {ms} ms");
+                values.push(ms);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    if playing {
+        usb::send_up(&json!({"type": "media", "action": "play"}));
+    }
+    let msg = match sync_value(values) {
+        Some(v) => {
+            menu::SYNC.store(v, Ordering::Relaxed);
+            save_sync();
+            format!("Fertig: {v} ms gemessen")
+        }
+        None if marks == 0 => "Kein Messton vom Server (ist er aktuell?)".into(),
+        None => "Nicht gehört: lauter stellen, Board-Firmware aktuell?".into(),
+    };
+    menu_msg(&app, msg);
+    RUNNING.store(false, Ordering::SeqCst);
+}
+
 /// Meldung ins offene Menü schreiben
 fn menu_msg(app: &App, msg: impl Into<String>) {
     if let Some(m) = app.lock().unwrap().menu.as_mut() {
@@ -550,6 +652,8 @@ async fn menu_action(app: App, act: menu::Action) {
             usb::send_up(&json!({"type": "library", "action": "play", "uri": uri}));
             app.lock().unwrap().menu = None; // zurück zur Spotify-Seite
         }
+        menu::Action::SyncMeasure => measure_sync(app).await,
+        menu::Action::SaveSync => save_sync(),
         menu::Action::SaveFlip => {
             let _ = std::fs::create_dir_all("/var/lib/ida");
             if let Err(e) = std::fs::write(FLIP_FILE, if menu::flipped() { "1" } else { "0" }) {
@@ -686,6 +790,7 @@ const BRIGHT_FILE: &str = "/var/lib/ida/brightness";
 const FRAME_FILE: &str = "/var/lib/ida/photoframe";
 /// „1“, wenn das Display um 180 Grad gedreht ist
 const FLIP_FILE: &str = "/var/lib/ida/flip";
+const SYNC_FILE: &str = "/var/lib/ida/lyricsync";
 
 type App = Arc<Mutex<Inner>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -796,6 +901,9 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_home = screen::Renderer::new(fb.w, fb.h);
         menu::FLIP.store(std::fs::read_to_string(FLIP_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
         menu::FRAME.store(std::fs::read_to_string(FRAME_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
+        if let Some(v) = std::fs::read_to_string(SYNC_FILE).ok().and_then(|t| t.trim().parse::<i32>().ok()) {
+            menu::SYNC.store(v, std::sync::atomic::Ordering::Relaxed);
+        }
         // Fotorahmen: letzte Berührung, ob gerade Fotos zu sehen sind, das entschlüsselte Bild
         let mut last_touch = Instant::now();
         let mut framing = false;
@@ -995,13 +1103,13 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     cover: cover.as_deref().filter(|c| c.url == m.cover),
                     clock: &hhmm,
                 });
-                let pos_ms = m.position(now);
+                let pos_ms = m.heard(now, menu::sync_ms());
                 let (status, lines, cur_line, synced): (&str, &[(u64, String)], Option<usize>, bool) = match &lyr {
                     lyrics::Lookup::Found(l) => ("", &l.lines, if l.synced { lyrics::current(&l.lines, pos_ms) } else { None }, l.synced),
                     lyrics::Lookup::Loading(_) | lyrics::Lookup::None => ("Suche Songtext …", &[], None, false),
                     lyrics::Lookup::Missing(_) => ("Kein Songtext gefunden", &[], None, false),
                 };
-                dirty |= page_lyrics.set_lyrics(&screen::LyricsView { title: &m.track, clock: &hhmm, lines, cur: cur_line, synced, status });
+                dirty |= page_lyrics.set_lyrics(&screen::LyricsView { title: &m.track, artist: &m.artist, clock: &hhmm, lines, cur: cur_line, synced, status });
             }
             if media.is_none() {
                 // nichts läuft: Spotify-Seite zum Starten (Play oder Playlists)
@@ -1477,4 +1585,19 @@ mod tests {
         assert!(volume_alpha(Duration::from_millis(1900)) < 0.5);
         assert_eq!(volume_alpha(VOLUME_SHOW), 0.0);
     }
+
+    #[test]
+    fn songtext_abgleich() {
+        assert_eq!(sync_value(vec![310, 290, 300]), Some(300), "drei dichte Werte: der mittlere");
+        assert_eq!(sync_value(vec![300, 1900, 320]), Some(310), "Ausreißer zählt nicht");
+        assert_eq!(sync_value(vec![100, 900]), None);
+        assert_eq!(sync_value(vec![300]), None, "einmal reicht nicht");
+        let now = Instant::now();
+        let mut m = Media { running: true, playing: true, track: "L".into(), artist: String::new(), cover: String::new(), duration_ms: 0, position_ms: 10_000, lag_ms: 200, at: now, changed: now };
+        assert_eq!(m.heard(now, 250), 9_550);
+        assert_eq!(m.heard(now, 20_000), 0);
+        m.playing = false;
+        assert_eq!(m.heard(now, 250), 10_000, "pausiert: nichts abziehen");
+    }
+
 }

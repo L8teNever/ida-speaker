@@ -49,8 +49,8 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 - Einstellungen → „Display drehen“ dreht Bild (`Fb::flip`) und Touch (`Gesture::rotated`) um 180°, gemerkt in
   `/var/lib/ida/flip`.
 - Solange man mit IDA redet, liegt eine Karte über den Seiten (`pi/src/card.rs`, `Renderer::set_card`): erst das Verstandene
-  groß, dann klein oben die Frage und groß die Antwort. Das Rand-Leuchten bleibt. Sie bleibt nach dem Gespräch 30 s
-  (nur ein Befehl: 4 s, große Karte: 45 s), Antippen oder Wischen schließt sie.
+  groß, dann klein oben die Frage und groß die Antwort. Das Rand-Leuchten bleibt. Sie bleibt nach dem Gespräch 4 s
+  (nur ein Befehl: 2 s, große Karte: 12 s), Antippen oder Wischen schließt sie.
 - Server → Station: `talk { start }`, `talk { turn, heard, answer, waiting }` (höchstens alle 250 ms), `talk { end }`
   (`server/src/card.rs`, aus IDAs Mitschrift).
 - Große Karte: IDA-Werkzeug `karte_zeigen` → `card { title, big, lines }` (Ergebnis riesig oder bis zu 6 Zeilen).

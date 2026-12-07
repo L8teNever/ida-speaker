@@ -52,9 +52,26 @@ pub struct Status {
     pub duration_ms: u64,
     /// Stelle im Lied, als der Zustand gemeldet wurde.
     pub position_ms: u64,
+    /// Wann dieser Zustand ankam (für die Stelle beim späteren Weitergeben).
+    #[serde(skip)]
+    pub at: Option<Instant>,
 }
 
 impl Status {
+    /// Stelle im Lied jetzt: seit der Meldung ist die Zeit weitergelaufen.
+    pub fn position_now(&self) -> u64 {
+        let since = match self.at {
+            Some(at) if self.playing => at.elapsed().as_millis() as u64,
+            _ => 0,
+        };
+        let p = self.position_ms + since;
+        if self.duration_ms > 0 {
+            p.min(self.duration_ms)
+        } else {
+            p
+        }
+    }
+
     /// Hat sich etwas geändert, das das Display zeigt?
     fn media_differs(&self, o: &Status) -> bool {
         (
@@ -92,6 +109,8 @@ pub enum Ctrl {
     VolumeBy(i32),
     /// Spotify-URI abspielen (Lied, Album, Playlist, Künstler).
     Load(String),
+    /// Messton für den Songtext-Abgleich der Station (nicht für IDA).
+    Beep,
 }
 
 impl Ctrl {
@@ -376,7 +395,13 @@ async fn player(room: Arc<Room>, mut ws: WebSocket) {
         tokio::select! {
             m = ws.recv() => match m {
                 Some(Ok(Message::Text(t))) => {
+                    // Messton läuft los: Marke für die Station, auf demselben Weg wie sonst Titel und Stelle
+                    if serde_json::from_str::<serde_json::Value>(&t).is_ok_and(|v| v["beep"] == true) {
+                        room.send_json(serde_json::json!({"type": "sync", "queue_ms": PREBUFFER / 16}));
+                        continue;
+                    }
                     let Ok(mut st) = serde_json::from_str::<Status>(&t) else { continue };
+                    st.at = Some(Instant::now());
                     st.name = name.clone();
                     if st.running && !last.running {
                         room.log(format!("Spotify: in der App als „{name}“"));
@@ -438,6 +463,11 @@ async fn audio(State(hub): State<Arc<Hub>>, Path(id): Path<String>, body: Body) 
         feed(&room, &pcm);
     }
     StatusCode::NO_CONTENT
+}
+
+/// So viele ms Musik liegen im Server vor dem Board (bei laufender Wiedergabe mindestens der Vorrat).
+pub fn queue_ms(queued: usize) -> u64 {
+    (queued.clamp(PREBUFFER, MAX_AHEAD) / 16) as u64
 }
 
 /// Musik in die Warteschlange des Raums. Stille (Pause) geht nicht zum Board.

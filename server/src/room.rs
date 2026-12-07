@@ -598,6 +598,7 @@ impl Room {
             return;
         }
         let s = self.spotify.lock().unwrap().clone();
+        let lag = crate::spotify::queue_ms(self.music_len());
         self.send_json(serde_json::json!({
             "type": "media",
             "running": s.running,
@@ -606,7 +607,8 @@ impl Room {
             "artist": s.artist,
             "cover": s.cover,
             "duration_ms": s.duration_ms,
-            "position_ms": s.position_ms,
+            "position_ms": s.position_now(),
+            "lag_ms": lag,
         }));
     }
 

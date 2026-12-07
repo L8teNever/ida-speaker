@@ -57,6 +57,7 @@ pub struct Cover {
 /// Was der Spotify-Screen zeigt
 pub struct LyricsView<'a> {
     pub title: &'a str,
+    pub artist: &'a str,
     pub clock: &'a str,
     pub lines: &'a [(u64, String)],
     /// Zeile, die gerade dran ist (nur mit Zeitmarken)
@@ -620,10 +621,10 @@ impl Renderer {
         out
     }
 
-    /// Songtext-Seite: oben Titel · Uhrzeit; mit Zeitmarken groß die aktuelle Zeile, davor und danach blasser,
+    /// Songtext-Seite: ganz oben am Rand Titel und Künstler, rechts die Uhrzeit; mit Zeitmarken groß die aktuelle Zeile, davor und danach blasser,
     /// sonst der Text von oben. `status` (z. B. „Suche Songtext …“) ersetzt den Text. Liefert true bei Änderung.
     pub fn set_lyrics(&mut self, v: &LyricsView) -> bool {
-        let key = format!("lyrics|{}|{}|{:?}|{}|{}|{}", v.title, v.clock, v.cur, v.status, v.lines.len(), v.synced);
+        let key = format!("lyrics|{}|{}|{}|{:?}|{}|{}|{}", v.title, v.artist, v.clock, v.cur, v.status, v.lines.len(), v.synced);
         if self.key == key {
             return false;
         }
@@ -632,7 +633,16 @@ impl Renderer {
         let (w, h) = (self.w as f32, self.h as f32);
         let m = GLOW + 24.0;
         let avail = w - 2.0 * m;
-        self.text(&format!("{} · {}", v.title, v.clock), 24.0, w / 2.0, m + 18.0, 0x8a8a8a, 1, avail);
+        // Kopf ganz oben am Rand (Abstände wie Kalender und Wetter): Lied, grau der Künstler, rechts die Uhrzeit.
+        // Der Künstler behält seinen Platz; ein langer Titel wird gekürzt.
+        let (x, head) = (30.0, w - 160.0);
+        let width = |r: &Self, t: &str| -> f32 { t.chars().map(|c| r.media_font.metrics(c, 26.0).advance_width).sum() };
+        let artist = if v.artist.is_empty() { String::new() } else { format!(" · {}", v.artist) };
+        let artist_w = width(self, &artist).min(head * 0.45);
+        let title_w = width(self, v.title).min(head - artist_w);
+        self.text(v.title, 26.0, x, 40.0, 0xffffff, 0, title_w + 0.5);
+        self.text(&artist, 26.0, x + title_w, 40.0, 0x8a8a8a, 0, head - title_w);
+        self.text(v.clock, 22.0, w - x, 40.0, 0x8a8a8a, 2, 90.0);
         if !v.status.is_empty() {
             self.text(v.status, 28.0, w / 2.0, h / 2.0, 0x8a8a8a, 1, avail);
             return true;
@@ -1556,6 +1566,22 @@ mod tests {
         let before = out.buf.clone();
         out.volume_hud(50.0, 0.0);
         assert_eq!(out.buf, before, "ausgeblendet: nichts gezeichnet");
+    }
+
+    /// Songtext: Lied und Künstler stehen ganz oben am Rand
+    #[test]
+    fn songtext_kopf_oben() {
+        let mut r = Renderer::new(800, 480);
+        let lines = vec![(0, "Die Zeile davor".to_string()), (1000, "Das ist die Zeile, die gerade gesungen wird".to_string()), (2000, "Und die kommt danach".to_string())];
+        assert!(r.set_lyrics(&LyricsView { title: "Ein ziemlich langer Liedname (Remastered 2011)", artist: "Jemand", clock: "14:07", lines: &lines, cur: Some(1), synced: true, status: "" }));
+        assert!(r.buf[..800 * 48].iter().any(|&p| p != 0), "Kopf liegt in den obersten Zeilen");
+        let mut out = Renderer::new(800, 480);
+        out.compose(&[&r], 0.0);
+        out.glow(Mode::Speech, 0, 100, None);
+        if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+            dump(&r, &format!("{dir}/songtext.ppm"));
+            dump(&out, &format!("{dir}/songtext-hoert.ppm"));
+        }
     }
 
     fn dump(r: &Renderer, path: &str) {

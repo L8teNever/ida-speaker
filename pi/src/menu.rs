@@ -4,7 +4,7 @@
 //! erledigt main.rs (`Action`).
 
 use crate::screen::{Cover, Renderer};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Helligkeit des Displays in Prozent (10..100), vom Nutzer im Menü gestellt (main.rs liest und speichert sie)
@@ -22,6 +22,17 @@ pub static FLIP: AtomicBool = AtomicBool::new(false);
 
 pub fn flipped() -> bool {
     FLIP.load(Ordering::Relaxed)
+}
+
+/// Songtext-Abgleich: so viele ms braucht der Ton zusätzlich zum Vorrat im Server bis aus dem Lautsprecher
+/// (USB, Puffer des Boards, Aufnahme im Player). Der Standard ist geschätzt, „Abgleichen“ misst ihn.
+pub const SYNC_DEFAULT: i32 = 250;
+pub const SYNC_MIN: i32 = -500;
+pub const SYNC_MAX: i32 = 2000;
+pub static SYNC: AtomicI32 = AtomicI32::new(SYNC_DEFAULT);
+
+pub fn sync_ms() -> i32 {
+    SYNC.load(Ordering::Relaxed).clamp(SYNC_MIN, SYNC_MAX)
 }
 
 pub fn bright() -> u32 {
@@ -199,6 +210,7 @@ pub enum Page {
     Brightness,
     Library,
     Percent,
+    Sync,
 }
 
 /// Was main.rs tun soll
@@ -214,6 +226,9 @@ pub enum Action {
     SaveBrightness,
     SaveFrame,
     SaveFlip,
+    /// Songtext mit Messton und Mikrofon abgleichen
+    SyncMeasure,
+    SaveSync,
     /// Liste vom Server holen: playlists, tracks (id), search (q)
     LibRequest { action: String, id: String, q: String },
     /// Lied oder Playlist abspielen (Spotify-URI); das Menü schließt sich
@@ -251,6 +266,10 @@ pub enum Btn {
     BrightUp,
     Frame,
     Flip,
+    Sync,
+    SyncStart,
+    /// Text früher (+) oder später (−)
+    SyncStep(i32),
     LibItem(usize),
     LibSearch,
     LibPlayAll,
@@ -359,7 +378,7 @@ impl Menu {
 
     /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
     pub fn key(&self) -> String {
-        format!("{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", flipped(), frame_on(), self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
+        format!("{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", sync_ms(), flipped(), frame_on(), self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
     }
 
     /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
@@ -471,6 +490,20 @@ impl Menu {
             Btn::Updates => {
                 self.page = Page::Update;
                 self.msg.clear();
+            }
+            Btn::Sync => {
+                self.page = Page::Sync;
+                self.msg.clear();
+            }
+            Btn::SyncStart => {
+                self.msg = "Messe … bitte kurz leise sein".into();
+                return Action::SyncMeasure;
+            }
+            Btn::SyncStep(d) => {
+                // Text früher heißt: weniger Verzögerung abziehen
+                SYNC.store((sync_ms() - d).clamp(SYNC_MIN, SYNC_MAX), Ordering::Relaxed);
+                self.msg.clear();
+                return Action::SaveSync;
             }
             Btn::Flip => {
                 FLIP.store(!flipped(), Ordering::Relaxed);
@@ -606,8 +639,8 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((top_btn(w - M - 150.0), Btn::Close));
             let bw = (w * 0.36).min(300.0);
             let bx = w - M - bw;
-            let bh = ((h - TOP - 50.0) / 7.0 - 6.0).min(70.0);
-            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
+            let bh = ((h - TOP - 16.0) / 8.0 - 6.0).min(70.0);
+            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Sync, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
                 v.push((Rect { x: bx, y: TOP + 6.0 + i as f32 * (bh + 6.0), w: bw, h: bh }, b));
             }
         }
@@ -692,6 +725,13 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((Rect { x: M, y, w: bw, h: 110.0 }, Btn::BrightDown));
             v.push((Rect { x: w - M - bw, y, w: bw, h: 110.0 }, Btn::BrightUp));
         }
+        Page::Sync => {
+            v.push((top_btn(M), Btn::Back));
+            v.push((Rect { x: M, y: TOP + 60.0, w: w - 2.0 * M, h: 76.0 }, Btn::SyncStart));
+            let bw = (w - 2.0 * M - 16.0) / 2.0;
+            v.push((Rect { x: M, y: TOP + 220.0, w: bw, h: 66.0 }, Btn::SyncStep(-100)));
+            v.push((Rect { x: M + bw + 16.0, y: TOP + 220.0, w: bw, h: 66.0 }, Btn::SyncStep(100)));
+        }
         Page::Update => {
             v.push((top_btn(M), Btn::Back));
             let bw = w - 2.0 * M;
@@ -710,6 +750,9 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Room => "Raum ändern".into(),
         Btn::Updates => "Updates".into(),
         Btn::Bright => "Helligkeit".into(),
+        Btn::Sync => "Songtext-Sync".into(),
+        Btn::SyncStart => "Abgleichen (Messton + Mikrofon)".into(),
+        Btn::SyncStep(d) => if d > 0 { "Text früher".into() } else { "Text später".into() },
         Btn::Flip => if flipped() { "Gedreht: 180°".into() } else { "Display drehen".into() },
         Btn::Frame => if frame_on() { "Fotorahmen: An".into() } else { "Fotorahmen: Aus".into() },
         Btn::LibSearch => "Suche".into(),
@@ -853,6 +896,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         Page::Keyboard(Purpose::Room) => "Raum".into(),
         Page::Update => "Updates".into(),
         Page::Brightness => "Helligkeit".into(),
+        Page::Sync => "Songtext-Sync".into(),
         Page::Library => match &m.lib.view {
             LibView::Playlists => "Playlists".into(),
             LibView::Tracks(p) => p.name.clone(),
@@ -906,6 +950,10 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
             let fill = bw * bright() as f32 / 100.0;
             r.fill_rrect(bx, y, fill.max(20.0), 20.0, 10.0, 0xffffff);
             r.text(&format!("{} %", bright()), 36.0, w / 2.0, y + 90.0, 0xffffff, 1, w);
+        }
+        Page::Sync => {
+            r.text("Spielt drei Töne und misst, wann sie zu hören sind.", 20.0, M, TOP + 30.0, GRAY, 0, w - 2.0 * M);
+            r.text(&format!("Verzögerung: {} ms", sync_ms()), 30.0, w / 2.0, TOP + 190.0, 0xffffff, 1, w);
         }
         Page::Update => {
             let ver = info.lines.iter().find(|(k, _)| k == "Station").map(|(_, v)| v.as_str()).unwrap_or("");
@@ -1106,6 +1154,15 @@ mod tests {
     fn helligkeit_stellen() {
         let mut m = Menu::new(Instant::now());
         BRIGHT.store(100, Ordering::Relaxed);
+        SYNC.store(SYNC_DEFAULT, Ordering::Relaxed);
+        press(&mut m, Btn::Sync);
+        assert_eq!(m.page, Page::Sync);
+        assert_eq!(press(&mut m, Btn::SyncStart), Action::SyncMeasure);
+        assert_eq!(press(&mut m, Btn::SyncStep(100)), Action::SaveSync);
+        assert_eq!(sync_ms(), SYNC_DEFAULT - 100, "Text früher = weniger abziehen");
+        press(&mut m, Btn::SyncStep(-100));
+        assert_eq!(sync_ms(), SYNC_DEFAULT);
+        press(&mut m, Btn::Back);
         assert_eq!(press(&mut m, Btn::Bright), Action::None);
         assert_eq!(m.page, Page::Brightness);
         assert_eq!(press(&mut m, Btn::BrightDown), Action::SaveBrightness);

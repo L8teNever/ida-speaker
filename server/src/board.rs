@@ -245,6 +245,12 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             }
             _ => room.log(format!("Display: unbekannter Befehl {}", m.action)),
         },
+        // Songtext-Abgleich: der Player soll den Messton spielen
+        "sync" => {
+            if room.has_screen.load(Ordering::Relaxed) && !room.music(crate::spotify::Ctrl::Beep) {
+                room.log("Display: Spotify ist hier nicht verbunden");
+            }
+        }
         // Playlists, Lieder und Suche für den Spotify-Teil der Station: playlists, tracks (id), search (q), play (uri)
         "library" => {
             if !room.has_screen.load(Ordering::Relaxed) {

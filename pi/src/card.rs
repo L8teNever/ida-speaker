@@ -6,9 +6,9 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 /// So lange bleibt die Karte nach dem Gespräch stehen: mit großer Karte, mit Antwort, nur mit der Frage (Befehl)
-const KEEP_CARD: Duration = Duration::from_secs(45);
-const KEEP_ANSWER: Duration = Duration::from_secs(30);
-const KEEP_HEARD: Duration = Duration::from_secs(4);
+const KEEP_CARD: Duration = Duration::from_secs(12);
+const KEEP_ANSWER: Duration = Duration::from_secs(4);
+const KEEP_HEARD: Duration = Duration::from_secs(2);
 /// Ohne jede Nachricht verschwindet sie auf jeden Fall (Verbindung mitten im Gespräch weg)
 const STALE: Duration = Duration::from_secs(4 * 60);
 
@@ -95,13 +95,13 @@ mod tests {
         c.apply(&json!({"type": "talk", "turn": 0, "heard": "Licht an", "answer": ""}), at(1));
         assert!(c.visible(at(2)));
         c.apply(&json!({"type": "talk", "end": true}), at(2));
-        assert!(c.visible(at(5)) && !c.visible(at(7)), "nur ein Befehl: kurz");
+        assert!(c.visible(at(3)) && !c.visible(at(5)), "nur ein Befehl: kurz");
         c.apply(&json!({"type": "talk", "turn": 1, "heard": "7 mal 8?", "answer": "56"}), at(10));
         c.apply(&json!({"type": "card", "title": "7 × 8", "big": "56", "lines": []}), at(10));
         c.apply(&json!({"type": "talk", "turn": 1, "heard": "7 mal 8?", "answer": "Das sind 56."}), at(11));
         assert!(c.rich(), "gleicher Zug: Karte bleibt");
         c.apply(&json!({"type": "talk", "end": true}), at(12));
-        assert!(c.visible(at(50)) && !c.visible(at(60)));
+        assert!(c.visible(at(23)) && !c.visible(at(25)));
         c.dismiss();
         assert!(!c.visible(at(13)), "weggetippt");
         c.apply(&json!({"type": "talk", "turn": 2, "heard": "Und morgen?", "answer": ""}), at(14));

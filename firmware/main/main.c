@@ -99,6 +99,14 @@ static void on_wake(void)
     start_talking();
 }
 
+// Messton der Station gehört (Songtext-Abgleich)
+static void on_heard(int ago_ms)
+{
+    char buf[48];
+    snprintf(buf, sizeof(buf), "{\"type\":\"heard\",\"ago_ms\":%d}", ago_ms);
+    link_send_json(buf);
+}
+
 // „Stella stopp“: bricht ab, was gerade läuft – Antwort, Gespräch, Musik, Wecker (der Server pausiert auch Spotify)
 static void on_stop_word(void)
 {
@@ -239,6 +247,9 @@ static void on_text(const char *json, size_t len)
         if (s_speech) {
             s_heard = true;
         }
+    } else if (strcmp(type, "listen") == 0) {
+        cJSON *ms = cJSON_GetObjectItem(m, "ms");
+        audio_in_listen(cJSON_IsNumber(ms) ? ms->valueint : 5000);
     } else if (strcmp(type, "stop") == 0) {
         player_flush();
     } else if (strcmp(type, "wake") == 0) {
@@ -642,6 +653,7 @@ void app_main(void)
 
     player_start();
     audio_in_set_stop_cb(on_stop_word);
+    audio_in_set_heard_cb(on_heard);
     if (!audio_start_guarded()) {
         ESP_LOGE(TAG, "Mikrofon-Kette fehlt, nur Tasten");
     }

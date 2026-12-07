@@ -55,7 +55,7 @@ pub trait Io: Send + Sync + 'static {
 
 /// Nachrichten, die nur die Station (Display) angehen
 fn is_station_msg(v: &Value) -> bool {
-    matches!(v["type"].as_str(), Some("media" | "display" | "library" | "calendar" | "home" | "weather" | "photos" | "photo" | "talk" | "card"))
+    matches!(v["type"].as_str(), Some("media" | "display" | "library" | "calendar" | "home" | "weather" | "photos" | "photo" | "talk" | "card" | "sync"))
 }
 
 /// Nachrichten ans Board, die die Station mitliest (Lautstärke für die Anzeige oben); gehen trotzdem ans Board
@@ -120,6 +120,11 @@ struct Beat {
 fn heartbeat(io: &dyn Io, up: bool, problem: u8, error: &str) {
     let v = json!({"up": up, "problem": problem, "error": error}).to_string();
     io.to_board(frame::STATE, v.as_bytes(), false);
+}
+
+/// Antwort des Boards auf `listen` (Songtext-Abgleich)
+fn heard(json: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(json).ok().filter(|v| v["type"] == "heard")
 }
 
 fn is_stop(json: &[u8]) -> bool {
@@ -259,6 +264,8 @@ pub async fn run(io: impl Io, mut rx: UnboundedReceiver<Event>) {
                     Some(Event::Frame(frame::JSON_UP, d)) => {
                         if is_hello(&d) {
                             // schon gesendet; das Board schickt es beim Verbinden noch einmal
+                        } else if let Some(v) = heard(&d) {
+                            io.for_station(&v); // Messton gehört: nur für die Station
                         } else if ws.send(Message::Text(String::from_utf8_lossy(&d).into_owned().into())).await.is_err() {
                             break "Senden fehlgeschlagen".to_string();
                         }
