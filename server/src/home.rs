@@ -168,6 +168,84 @@ pub async fn home(action: &str, id: &str, value: Option<i64>) -> Value {
     json!({"type": "home", "devices": devices(&states), "error": ""})
 }
 
+/// Antwort auf `weather`: jetzt, die nächsten Stunden und Tage (Open-Meteo, ohne Schlüssel) für den Wohnort aus
+/// Home Assistant. Die Koordinaten gehen nur auf eine Nachkommastelle gerundet (rund 10 km) hinaus.
+pub async fn weather() -> Value {
+    let fail = |e: String| json!({"type": "weather", "error": e});
+    let (Some(url), Some(token)) = (env("HA_URL"), env("HA_TOKEN")) else {
+        return fail("Wetter ist am Server nicht eingerichtet (Home Assistant fehlt)".into());
+    };
+    let c = client();
+    let config = c
+        .get(format!("{}/api/config", url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status());
+    let config: Value = match config {
+        Ok(r) => r.json().await.unwrap_or(Value::Null),
+        Err(e) => return fail(format!("Home Assistant: {}", e.without_url())),
+    };
+    let (Some(lat), Some(lon)) = (config["latitude"].as_f64(), config["longitude"].as_f64()) else {
+        return fail("Home Assistant kennt keinen Wohnort".into());
+    };
+    let res = c
+        .get("https://api.open-meteo.com/v1/forecast")
+        .query(&[
+            ("latitude", format!("{lat:.1}")),
+            ("longitude", format!("{lon:.1}")),
+            (
+                "current",
+                "temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day".into(),
+            ),
+            ("hourly", "temperature_2m,weather_code,is_day".into()),
+            (
+                "daily",
+                "weather_code,temperature_2m_max,temperature_2m_min".into(),
+            ),
+            ("timezone", "auto".into()),
+            ("forecast_days", "6".into()),
+        ])
+        .send()
+        .await
+        .and_then(|r| r.error_for_status());
+    match res {
+        Ok(r) => match r.json::<Value>().await {
+            Ok(v) => forecast(&v),
+            Err(e) => fail(format!("Wetter: {e}")),
+        },
+        Err(e) => fail(format!("Wetter: {}", e.without_url())),
+    }
+}
+
+/// Antwort von Open-Meteo für die Station kürzen: ab der nächsten vollen Stunde sechs Werte, ab heute fünf Tage
+fn forecast(v: &Value) -> Value {
+    let cur = &v["current"];
+    // Zeiten wie "2026-12-07T10:15": als Text vergleichbar
+    let now = cur["time"].as_str().unwrap_or("");
+    let h = &v["hourly"];
+    let hours: Vec<Value> = (0..h["time"].as_array().map_or(0, Vec::len))
+        .filter(|&i| h["time"][i].as_str().is_some_and(|t| t > now))
+        .take(6)
+        .map(|i| {
+            json!({"hour": h["time"][i].as_str().and_then(|t| t.get(11..13)), "temp": h["temperature_2m"][i],
+                   "code": h["weather_code"][i], "day": h["is_day"][i] == 1})
+        })
+        .collect();
+    let d = &v["daily"];
+    let days: Vec<Value> = (0..d["time"].as_array().map_or(0, Vec::len))
+        .take(5)
+        .map(|i| {
+            json!({"date": d["time"][i], "code": d["weather_code"][i],
+                   "max": d["temperature_2m_max"][i], "min": d["temperature_2m_min"][i]})
+        })
+        .collect();
+    json!({"type": "weather", "error": "",
+           "now": {"temp": cur["temperature_2m"], "feels": cur["apparent_temperature"], "code": cur["weather_code"],
+                   "wind": cur["wind_speed_10m"], "day": cur["is_day"] == 1},
+           "hours": hours, "days": days})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +268,19 @@ mod tests {
         );
         assert!(service("toggle", "light.a/../../x", None).is_none());
         assert!(service("restart", "light.bett", None).is_none());
+    }
+
+    #[test]
+    fn vorhersage_kuerzen() {
+        let times: Vec<String> = (8..20).map(|h| format!("2026-12-07T{h:02}:00")).collect();
+        let v = json!({"current": {"time": "2026-12-07T10:15", "temperature_2m": 3.4, "is_day": 1},
+            "hourly": {"time": times, "temperature_2m": (0..12).collect::<Vec<_>>(), "weather_code": vec![3; 12], "is_day": vec![1; 12]},
+            "daily": {"time": ["a", "b", "c", "d", "e", "f"], "weather_code": [0, 1, 2, 3, 4, 5], "temperature_2m_max": [1, 2, 3, 4, 5, 6], "temperature_2m_min": [0, 0, 0, 0, 0, 0]}});
+        let f = forecast(&v);
+        assert_eq!(f["hours"].as_array().unwrap().len(), 6);
+        assert_eq!(f["hours"][0]["hour"], "11", "ab der nächsten Stunde");
+        assert_eq!(f["days"].as_array().unwrap().len(), 5);
+        assert_eq!(f["now"]["day"], true);
     }
 
     #[test]

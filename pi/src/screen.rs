@@ -3,6 +3,7 @@
 //! Uhr im Stil von Android (Material 3 Expressive): Google Sans Flex, gerundet und kräftig, weiß auf Schwarz.
 //! Die Schriften sind feste Ausschnitte der variablen Schrift (assets/, Lizenz OFL in GoogleSansFlex-OFL.txt).
 
+use crate::weather::{Icon, Now, Slot};
 use std::f32::consts::PI;
 
 const FONT_CLOCK: &[u8] = include_bytes!("../assets/GoogleSansFlex-clock.ttf");
@@ -139,6 +140,16 @@ pub fn home_hit(w: usize, h: usize, x: f32, y: f32, n: usize) -> Option<HomeHit>
         return Some(HomeHit::Order);
     }
     (0..n.min(TILES)).find(|&i| on(tile_rect(w, h, i))).map(HomeHit::Tile)
+}
+
+/// Wetter-Seite
+pub struct WeatherView<'a> {
+    pub now: Option<&'a Now>,
+    pub hours: &'a [Slot],
+    /// (Wochentag, Werte)
+    pub days: &'a [(String, Slot)],
+    pub status: &'a str,
+    pub clock: &'a str,
 }
 
 pub struct MediaView<'a> {
@@ -722,6 +733,125 @@ impl Renderer {
         }
         if !v.status.is_empty() {
             self.text(v.status, 18.0, w / 2.0, self.h as f32 - 62.0, 0xffd166, 1, w - 260.0);
+        }
+        true
+    }
+
+    /// Wetter-Bildchen aus einfachen Formen, Mitte (cx, cy), `s` = halbe Größe
+    fn weather_icon(&mut self, icon: Icon, cx: f32, cy: f32, s: f32) {
+        let sun = |r: &mut Renderer, x: f32, y: f32, s: f32| {
+            r.fill_circle(x, y, s * 0.5, 0xffd166);
+            for k in 0..8 {
+                let a = std::f32::consts::TAU * k as f32 / 8.0;
+                r.fill_circle(x + a.cos() * s * 0.82, y + a.sin() * s * 0.82, s * 0.11, 0xffd166);
+            }
+        };
+        let cloud = |r: &mut Renderer, x: f32, y: f32, s: f32, c: u32| {
+            r.fill_circle(x - s * 0.38, y + s * 0.08, s * 0.36, c);
+            r.fill_circle(x + s * 0.08, y - s * 0.14, s * 0.5, c);
+            r.fill_circle(x + s * 0.5, y + s * 0.12, s * 0.32, c);
+            r.fill_rrect(x - s * 0.74, y + s * 0.08, s * 1.56, s * 0.38, s * 0.19, c);
+        };
+        match icon {
+            Icon::Sun => sun(self, cx, cy, s),
+            Icon::Moon => {
+                // Ausschnitt in der Farbe des Hintergrunds (Fläche oder schwarz)
+                let (bx, by) = ((cx as usize).min(self.w - 1), (cy as usize).min(self.h - 1));
+                let bg = self.buf[by * self.w + bx];
+                self.fill_circle(cx, cy, s * 0.62, 0xd8dee9);
+                self.fill_circle(cx + s * 0.3, cy - s * 0.2, s * 0.52, bg);
+            }
+            Icon::Partly => {
+                sun(self, cx - s * 0.28, cy - s * 0.28, s * 0.7);
+                cloud(self, cx + s * 0.12, cy + s * 0.16, s * 0.8, 0xc7ccd4);
+            }
+            Icon::Cloud => cloud(self, cx, cy, s, 0xaab0ba),
+            Icon::Fog => {
+                for k in 0..4 {
+                    let w = if k % 2 == 0 { 1.6 } else { 1.2 };
+                    self.fill_rrect(cx - s * w / 2.0, cy - s * 0.6 + k as f32 * s * 0.38, s * w, s * 0.16, s * 0.08, 0xaab0ba);
+                }
+            }
+            Icon::Rain | Icon::Snow | Icon::Storm => {
+                cloud(self, cx, cy - s * 0.22, s * 0.9, 0x8d94a0);
+                match icon {
+                    Icon::Storm => self.fill_tri([(cx + s * 0.12, cy + s * 0.18), (cx - s * 0.28, cy + s * 0.66), (cx + s * 0.1, cy + s * 0.56)], 0xffd166),
+                    _ => {
+                        for k in 0..3 {
+                            let x = cx + (k as f32 - 1.0) * s * 0.42;
+                            if icon == Icon::Rain {
+                                self.fill_rrect(x - s * 0.06, cy + s * 0.4, s * 0.12, s * 0.36, s * 0.06, 0x5aa9ff);
+                            } else {
+                                self.fill_circle(x, cy + s * 0.56, s * 0.1, 0xffffff);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Uhr mit Wetter: große Uhrzeit, darunter Datum und das Wetter von jetzt. Liefert true bei Änderung.
+    pub fn set_clock_weather(&mut self, hhmm: &str, date: &str, now: Option<&Now>, status: &str, gray: u8) -> bool {
+        let key = format!("clockw|{hhmm}|{date}|{now:?}|{status}|{gray}");
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let m = GLOW + 24.0;
+        let mut px = h * 0.44;
+        let width = Self::text_width(&self.font, hhmm, px, true);
+        if width > w - 2.0 * m {
+            px *= (w - 2.0 * m) / width;
+        }
+        let base = h * 0.46;
+        self.draw_text(hhmm, px, w / 2.0, base, gray, true, true);
+        self.text(date, 28.0, w / 2.0, base + 52.0, 0x8a8a8a, 1, w - 2.0 * m);
+        match now {
+            Some(n) => {
+                self.weather_icon(n.icon, w / 2.0 - 140.0, base + 122.0, 36.0);
+                self.text(&format!("{}°  {}", n.temp, n.text), 38.0, w / 2.0 - 84.0, base + 136.0, 0xffffff, 0, w / 2.0 + 60.0);
+            }
+            None => self.text(status, 22.0, w / 2.0, base + 130.0, 0x8a8a8a, 1, w - 2.0 * m),
+        }
+        true
+    }
+
+    /// Wetter-Seite: oben jetzt, darunter die nächsten Stunden, unten die nächsten Tage. Liefert true bei Änderung.
+    pub fn set_weather(&mut self, v: &WeatherView) -> bool {
+        let key = format!("weather|{:?}|{:?}|{:?}|{}|{}", v.now, v.hours, v.days, v.status, v.clock);
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let w = self.w as f32;
+        let Some(n) = v.now else {
+            self.text(v.status, 26.0, w / 2.0, self.h as f32 / 2.0, 0x8a8a8a, 1, w - 80.0);
+            return true;
+        };
+        self.weather_icon(n.icon, 100.0, 88.0, 52.0);
+        self.text(&format!("{}°", n.temp), 76.0, 180.0, 115.0, 0xffffff, 0, 190.0);
+        self.text(&n.text, 30.0, 380.0, 78.0, 0xffffff, 0, w - 480.0);
+        self.text(&format!("Gefühlt {}° · Wind {} km/h", n.feels, n.wind), 20.0, 380.0, 112.0, 0x9a9a9a, 0, w - 420.0);
+        self.text(v.clock, 22.0, w - 36.0, 42.0, 0x8a8a8a, 2, 90.0);
+        let hw = (w - 60.0) / 6.0;
+        self.fill_rrect(30.0, 160.0, w - 60.0, 118.0, 16.0, 0x161616);
+        for (i, s) in v.hours.iter().take(6).enumerate() {
+            let x = 30.0 + hw * (i as f32 + 0.5);
+            self.text(&format!("{} Uhr", s.when), 18.0, x, 186.0, 0x9a9a9a, 1, hw);
+            self.weather_icon(s.icon, x, 218.0, 20.0);
+            self.text(&format!("{}°", s.temp), 24.0, x, 264.0, 0xffffff, 1, hw);
+        }
+        let dw = (w - 60.0) / 5.0;
+        for (i, (label, s)) in v.days.iter().take(5).enumerate() {
+            let x = 30.0 + dw * (i as f32 + 0.5);
+            self.fill_rrect(x - dw / 2.0 + 3.0, 290.0, dw - 6.0, 134.0, 14.0, if i == 0 { 0x1d3557 } else { 0x161616 });
+            self.text(label, 20.0, x, 318.0, 0xdddddd, 1, dw - 10.0);
+            self.weather_icon(s.icon, x, 355.0, 22.0);
+            self.text(&format!("{}° / {}°", s.temp, s.min), 20.0, x, 408.0, 0xffffff, 1, dw - 10.0);
         }
         true
     }

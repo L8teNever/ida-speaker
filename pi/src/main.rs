@@ -13,6 +13,7 @@ mod smart;
 mod sys;
 mod touch;
 mod usb;
+mod weather;
 
 use axum::{
     Json, Router,
@@ -58,6 +59,8 @@ struct Inner {
     media: Option<Media>,
     /// Songtext zum aktuellen Lied (wird nachgeladen)
     lyrics: lyrics::Lookup,
+    /// Wetter für Uhr-mit-Wetter und Wetter-Seite
+    weather: weather::Weather,
     /// Smart-Home-Geräte und Favoriten
     smart: smart::Smart,
     /// Wochenübersicht aus dem Kalender
@@ -210,6 +213,7 @@ fn on_station_msg(app: &App, v: &Value) {
             }
         }
         Some("calendar") => app.lock().unwrap().cal.apply(v, now),
+        Some("weather") => app.lock().unwrap().weather.apply(v, now),
         Some("home") => {
             let mut a = app.lock().unwrap();
             a.smart.apply(v);
@@ -710,6 +714,8 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_lyrics = screen::Renderer::new(fb.w, fb.h);
         let mut page_week = screen::Renderer::new(fb.w, fb.h);
         let mut page_home = screen::Renderer::new(fb.w, fb.h);
+        let mut page_clockw = screen::Renderer::new(fb.w, fb.h);
+        let mut page_weather = screen::Renderer::new(fb.w, fb.h);
         if let Ok(text) = std::fs::read_to_string(FAV_FILE) {
             app.lock().unwrap().smart.load_favorites(&text);
         }
@@ -876,6 +882,39 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let tiles: Vec<(String, String, bool)> = smart.favorites.iter().map(|f| smart.device(&f.id)).map(|d| (d.name.clone(), d.label(), d.is_on())).collect();
                 dirty |= page_home.set_home(&screen::HomeView { tiles: &tiles, status: &smart.error });
             }
+            // Wetter: neu fragen, wenn eine der beiden Seiten zu sehen ist
+            {
+                let (ask, wx) = {
+                    let mut a = app.lock().unwrap();
+                    let seen = matches!(a.pager.cur, pages::PageId::ClockWeather | pages::PageId::Weather);
+                    let ask = if seen { a.weather.request(now) } else { None };
+                    (ask, a.weather.clone())
+                };
+                if let Some(q) = ask {
+                    usb::send_up(&q);
+                }
+                let today = today_days();
+                let weekday = |day: i64| cal::WEEKDAYS[(day - cal::monday(day, 0)) as usize];
+                let date = format!("{}, {}", weekday(today), cal::short(today));
+                let status = if wx.error.is_empty() { "Lade Wetter …" } else { wx.error.as_str() };
+                dirty |= page_clockw.set_clock_weather(&hhmm, &date, wx.now.as_ref(), status, if level <= 30 { 150 } else { 255 });
+                let days: Vec<(String, weather::Slot)> = wx
+                    .days
+                    .iter()
+                    .map(|s| {
+                        let mut p = s.when.split('-').filter_map(|x| x.parse::<u32>().ok());
+                        let label = match (p.next(), p.next(), p.next()) {
+                            (Some(y), Some(m), Some(d)) => {
+                                let day = cal::days_from_civil(y as i64, m, d);
+                                if day == today { "Heute".to_string() } else { weekday(day)[..2].to_string() }
+                            }
+                            _ => String::new(),
+                        };
+                        (label, s.clone())
+                    })
+                    .collect();
+                dirty |= page_weather.set_weather(&screen::WeatherView { now: wx.now.as_ref(), hours: &wx.hours, days: &days, status, clock: &hhmm });
+            }
             // Lautstärke-Anzeige: Balken gleitet zum neuen Wert
             // (ausgeblendet folgt er dem Wert, damit er beim Einblenden vom alten Stand losgleitet)
             hud_val = if vol_a > 0.0 && hud_shown { hud_val + (vol - hud_val) * 0.35 } else if vol_a > 0.0 { hud_val } else { vol };
@@ -891,6 +930,8 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         pages::PageId::Lyrics => &page_lyrics,
                         pages::PageId::Calendar => &page_week,
                         pages::PageId::Home => &page_home,
+                        pages::PageId::ClockWeather => &page_clockw,
+                        pages::PageId::Weather => &page_weather,
                     })
                     .collect();
                 r.compose(&shown, pos);

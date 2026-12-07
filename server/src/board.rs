@@ -266,8 +266,8 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
                 room.send_json(reply);
             });
         }
-        // Kalender und Smart Home für die Station: calendar (from, to) und home (list, toggle, position)
-        "calendar" | "home" => {
+        // Für die Station: calendar (from, to), home (list, toggle, position) und weather
+        "calendar" | "home" | "weather" => {
             if !room.has_screen.load(Ordering::Relaxed) {
                 return;
             }
@@ -276,10 +276,10 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             }
             let room = room.clone();
             tokio::spawn(async move {
-                let reply = if m.kind == "calendar" {
-                    crate::home::calendar(&m.from, &m.to).await
-                } else {
-                    crate::home::home(&m.action, &m.id, m.value).await
+                let reply = match m.kind.as_str() {
+                    "calendar" => crate::home::calendar(&m.from, &m.to).await,
+                    "weather" => crate::home::weather().await,
+                    _ => crate::home::home(&m.action, &m.id, m.value).await,
                 };
                 room.send_json(reply);
             });

@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub enum PageId {
     #[default]
     Clock,
+    ClockWeather,
+    Weather,
     Timer,
     Media,
     Lyrics,
@@ -29,6 +31,8 @@ impl PageId {
             "media" | "spotify" | "musik" => Some(PageId::Media),
             "lyrics" | "songtext" | "text" => Some(PageId::Lyrics),
             "calendar" | "kalender" => Some(PageId::Calendar),
+            "clockweather" | "uhrwetter" => Some(PageId::ClockWeather),
+            "weather" | "wetter" => Some(PageId::Weather),
             "home" | "smarthome" => Some(PageId::Home),
             _ => None,
         }
@@ -45,7 +49,7 @@ const FLICK: f32 = 0.45; // Pixel pro Millisekunde
 
 /// Welche Seiten es gerade gibt, in fester Reihenfolge
 pub fn list(timer: bool, media: bool) -> Vec<PageId> {
-    let mut v = vec![PageId::Clock];
+    let mut v = vec![PageId::Clock, PageId::ClockWeather, PageId::Weather];
     if timer {
         v.push(PageId::Timer);
     }
@@ -241,15 +245,16 @@ mod tests {
 
     #[test]
     fn seitenliste() {
-        assert_eq!(list(false, false), vec![PageId::Clock, PageId::Media, PageId::Calendar, PageId::Home], "Spotify gibt es auch ohne Musik");
-        assert_eq!(list(true, true), vec![PageId::Clock, PageId::Timer, PageId::Media, PageId::Lyrics, PageId::Calendar, PageId::Home]);
-        assert_eq!(list(false, true), vec![PageId::Clock, PageId::Media, PageId::Lyrics, PageId::Calendar, PageId::Home]);
+        assert_eq!(list(false, false), vec![PageId::Clock, PageId::ClockWeather, PageId::Weather, PageId::Media, PageId::Calendar, PageId::Home], "Spotify gibt es auch ohne Musik");
+        assert_eq!(list(true, true), vec![PageId::Clock, PageId::ClockWeather, PageId::Weather, PageId::Timer, PageId::Media, PageId::Lyrics, PageId::Calendar, PageId::Home]);
+        assert_eq!(list(false, true), vec![PageId::Clock, PageId::ClockWeather, PageId::Weather, PageId::Media, PageId::Lyrics, PageId::Calendar, PageId::Home]);
     }
 
     #[test]
     fn wischen_und_einrasten() {
         let now = Instant::now();
-        let l = list(true, true);
+        // feste Liste: hier geht es nur um die Gesten
+        let l = vec![PageId::Clock, PageId::Timer, PageId::Media, PageId::Lyrics, PageId::Calendar, PageId::Home];
         let mut p = Pager { cur: PageId::Clock, last: l.clone(), ..Default::default() };
         // kurz gezogen: zurück auf die Uhr
         p.drag(&l, -100.0, W, now);
@@ -340,7 +345,7 @@ mod tests {
         p.drag(&aus, -300.0, W, spaeter);
         p.release(&aus, -300.0, 0.0, W, spaeter);
         p.update(&aus, W, now + AUTO_RETURN * 4);
-        assert_eq!(p.cur, PageId::Media);
+        assert_eq!(p.cur, PageId::ClockWeather, "neben der Uhr");
     }
 
     #[test]
