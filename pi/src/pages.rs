@@ -1,5 +1,7 @@
-//! Seiten am Display: Uhr, Timer (solange einer läuft) und Spotify (solange es spielt). Unten in der Mitte ein Punkt
-//! pro Seite; zwischen den Seiten wischt man waagrecht, sie gleiten weich mit dem Finger und rasten ein.
+//! Seiten am Display: die Uhr liegt in der Mitte, links davon Spotify und ganz außen der Songtext, rechts davon Timer
+//! (solange einer läuft), Wetter und Kalender. Unten in der Mitte ein Punkt pro Seite; zwischen den Seiten wischt man
+//! waagrecht, sie gleiten weich mit dem Finger und rasten ein. Die Smart-Home-Favoriten liegen nicht in der Reihe:
+//! sie kommen mit Wischen von unten nach oben über die Seite und gehen mit Wischen nach unten wieder weg.
 //! Kommt etwas Neues (Musik startet, Timer startet), springt das Display von selbst dorthin. Der Timer gibt nach
 //! `AUTO_RETURN` wieder an Spotify zurück, wenn vorher Spotify zu sehen war; sonst bleibt er stehen.
 //! Hier wird nur gerechnet; gezeichnet wird in main.rs (je Seite ein eigener Renderer, `Renderer::compose`).
@@ -10,12 +12,12 @@ use std::time::{Duration, Instant};
 pub enum PageId {
     #[default]
     Clock,
-    ClockWeather,
     Weather,
     Timer,
     Media,
     Lyrics,
     Calendar,
+    /// Favoriten (Smart Home): nicht in der Reihe, liegen über der aktuellen Seite
     Home,
 }
 
@@ -31,8 +33,8 @@ impl PageId {
             "media" | "spotify" | "musik" => Some(PageId::Media),
             "lyrics" | "songtext" | "text" => Some(PageId::Lyrics),
             "calendar" | "kalender" => Some(PageId::Calendar),
-            "clockweather" | "uhrwetter" => Some(PageId::ClockWeather),
-            "weather" | "wetter" => Some(PageId::Weather),
+            // die Seite „Uhr mit Wetter“ gibt es nicht mehr, IDA kennt den Namen noch
+            "weather" | "wetter" | "clockweather" | "uhrwetter" => Some(PageId::Weather),
             "home" | "smarthome" => Some(PageId::Home),
             _ => None,
         }
@@ -46,20 +48,25 @@ pub const SLIDE: Duration = Duration::from_millis(280);
 /// Ab diesem Anteil der Breite (oder schnell geschnippt) geht es zur Nachbarseite
 const SNAP_FRAC: f32 = 0.25;
 const FLICK: f32 = 0.45; // Pixel pro Millisekunde
+/// So weit (Anteil der Höhe) muss man senkrecht wischen, damit die Favoriten kommen oder gehen
+const SWIPE_V: f32 = 0.12;
+/// Ohne Antippen gehen die Favoriten nach dieser Zeit wieder weg
+pub const FAVS_IDLE: Duration = Duration::from_secs(120);
 
-/// Welche Seiten es gerade gibt, in fester Reihenfolge
+/// Welche Seiten es gerade gibt, in fester Reihenfolge von links nach rechts
 pub fn list(timer: bool, media: bool) -> Vec<PageId> {
-    let mut v = vec![PageId::Clock, PageId::ClockWeather, PageId::Weather];
-    if timer {
-        v.push(PageId::Timer);
-    }
+    let mut v = Vec::new();
     // Spotify gibt es immer (von dort lässt sich Musik starten), den Songtext nur, solange ein Lied da ist
-    v.push(PageId::Media);
     if media {
         v.push(PageId::Lyrics);
     }
+    v.push(PageId::Media);
+    v.push(PageId::Clock);
+    if timer {
+        v.push(PageId::Timer);
+    }
+    v.push(PageId::Weather);
     v.push(PageId::Calendar);
-    v.push(PageId::Home);
     v
 }
 
@@ -78,6 +85,10 @@ pub struct Pager {
     drag: Option<f32>,
     /// Von selbst geöffnet: dann zurück zu dieser Seite, sobald die Zeit um ist
     pub return_to: Option<(PageId, Instant)>,
+    /// Favoriten offen: bis wann ohne Antippen
+    favs: Option<Instant>,
+    /// Favoriten gleiten gerade herein oder hinaus (seit wann)
+    favs_slide: Option<Instant>,
     /// Seiten beim letzten Mal (um neue zu erkennen)
     last: Vec<PageId>,
 }
@@ -116,12 +127,48 @@ impl Pager {
 
     /// Bewegt sich gerade etwas (dann schneller zeichnen)?
     pub fn moving(&self, now: Instant) -> bool {
-        self.drag.is_some() || self.slide.is_some_and(|(_, t0)| now.saturating_duration_since(t0) < SLIDE)
+        let sliding = |t0: Instant| now.saturating_duration_since(t0) < SLIDE;
+        self.drag.is_some() || self.slide.is_some_and(|(_, t0)| sliding(t0)) || self.favs_slide.is_some_and(sliding)
+    }
+
+    /// Sind die Favoriten offen?
+    pub fn favs_open(&self) -> bool {
+        self.favs.is_some()
+    }
+
+    /// Wie weit die Favoriten zu sehen sind (0 = weg, 1 = ganz da)
+    pub fn favs_up(&self, now: Instant) -> f32 {
+        let t = self.favs_slide.map_or(1.0, |t0| ease_out(now.saturating_duration_since(t0).as_secs_f32() / SLIDE.as_secs_f32()));
+        if self.favs.is_some() { t } else { 1.0 - t }
+    }
+
+    fn open_favs(&mut self, until: Instant, now: Instant) {
+        if self.favs.is_none() {
+            self.favs_slide = Some(now);
+        }
+        self.favs = Some(until);
+    }
+
+    pub fn close_favs(&mut self, now: Instant) {
+        if self.favs.take().is_some() {
+            self.favs_slide = Some(now);
+        }
+    }
+
+    /// Senkrecht gewischt (`dy` nach unten positiv): nach oben holt die Favoriten, nach unten schließt sie
+    pub fn swipe_v(&mut self, dy: f32, h: usize, now: Instant) {
+        let far = h as f32 * SWIPE_V;
+        if dy < -far {
+            self.open_favs(now + FAVS_IDLE, now);
+        } else if dy > far {
+            self.close_favs(now);
+        }
     }
 
     /// Steht das Display ruhig auf dieser Seite? (Dann gelten Knöpfe auf ihr.)
     pub fn resting_on(&self, p: PageId, now: Instant) -> bool {
-        self.cur == p && !self.moving(now)
+        let there = if p == PageId::Home { self.favs_open() } else { !self.favs_open() && self.cur == p };
+        there && !self.moving(now)
     }
 
     /// Weich zu einer Seite gleiten
@@ -138,9 +185,14 @@ impl Pager {
     /// IDA zeigt eine Seite: hin gleiten und nach `REMOTE_RETURN` ohne Antippen zurück zur Seite davor
     /// (nicht, wenn es keine andere Seite davor gab). Gibt es die Seite nicht, passiert nichts (false).
     pub fn show(&mut self, list: &[PageId], to: PageId, w: usize, now: Instant) -> bool {
+        if to == PageId::Home {
+            self.open_favs(now + REMOTE_RETURN, now);
+            return true;
+        }
         if !list.contains(&to) {
             return false;
         }
+        self.close_favs(now);
         let before = self.cur;
         // schon eine IDA-Seite offen: zurück geht es weiter zur ursprünglichen
         let back = self.return_to.map(|(p, _)| p).unwrap_or(before);
@@ -154,13 +206,23 @@ impl Pager {
         if self.slide.is_some() && !self.moving(now) {
             self.slide = None;
         }
+        if self.favs_slide.is_some_and(|t0| now.saturating_duration_since(t0) >= SLIDE) {
+            self.favs_slide = None;
+        }
+        if self.favs.is_some_and(|until| now >= until) {
+            self.close_favs(now);
+        }
         let fresh = |p: PageId| list.contains(&p) && !self.last.contains(&p);
         // Musik kommt oder geht: zu erkennen an der Songtext-Seite
         let gone = self.last.contains(&PageId::Lyrics) && !list.contains(&PageId::Lyrics);
-        if fresh(PageId::Lyrics) {
+        let (new_song, new_timer) = (fresh(PageId::Lyrics), fresh(PageId::Timer));
+        if new_song || new_timer {
+            self.close_favs(now);
+        }
+        if new_song {
             self.return_to = None;
             self.go(list, PageId::Media, w, now);
-        } else if fresh(PageId::Timer) {
+        } else if new_timer {
             // vorher Spotify: später wieder dorthin; sonst bleibt der Timer stehen
             self.return_to = matches!(self.cur, PageId::Media | PageId::Lyrics).then_some((self.cur, now + AUTO_RETURN));
             self.go(list, PageId::Timer, w, now);
@@ -195,10 +257,16 @@ impl Pager {
         if let Some((_, at)) = self.return_to.as_mut() {
             *at = now + AUTO_RETURN;
         }
+        if let Some(until) = self.favs.as_mut() {
+            *until = now + FAVS_IDLE;
+        }
     }
 
     /// Finger zieht: Weg seit dem Aufsetzen in Pixeln
     pub fn drag(&mut self, list: &[PageId], dx: f32, w: usize, now: Instant) {
+        if self.favs_open() {
+            return; // die Seiten darunter bleiben stehen
+        }
         if self.drag.is_none() {
             // läuft noch eine Animation, dort weitermachen, wo sie gerade ist
             let off = self.offset(list, w, now);
@@ -214,6 +282,9 @@ impl Pager {
 
     /// Finger hebt ab: zur Nachbarseite, wenn weit genug oder schnell gewischt, sonst zurück
     pub fn release(&mut self, list: &[PageId], dx: f32, vx: f32, w: usize, now: Instant) {
+        if self.favs_open() {
+            return;
+        }
         self.drag = Some(dx);
         let i = Self::idx(list, self.cur) as i64;
         let step = if dx < -(w as f32) * SNAP_FRAC || (vx < -FLICK && dx < 0.0) {
@@ -245,9 +316,44 @@ mod tests {
 
     #[test]
     fn seitenliste() {
-        assert_eq!(list(false, false), vec![PageId::Clock, PageId::ClockWeather, PageId::Weather, PageId::Media, PageId::Calendar, PageId::Home], "Spotify gibt es auch ohne Musik");
-        assert_eq!(list(true, true), vec![PageId::Clock, PageId::ClockWeather, PageId::Weather, PageId::Timer, PageId::Media, PageId::Lyrics, PageId::Calendar, PageId::Home]);
-        assert_eq!(list(false, true), vec![PageId::Clock, PageId::ClockWeather, PageId::Weather, PageId::Media, PageId::Lyrics, PageId::Calendar, PageId::Home]);
+        use PageId::*;
+        assert_eq!(list(false, false), vec![Media, Clock, Weather, Calendar], "Spotify gibt es auch ohne Musik");
+        assert_eq!(list(true, true), vec![Lyrics, Media, Clock, Timer, Weather, Calendar]);
+        assert_eq!(list(false, true), vec![Lyrics, Media, Clock, Weather, Calendar]);
+    }
+
+    #[test]
+    fn favoriten_von_unten() {
+        let now = Instant::now();
+        let l = list(false, false);
+        let mut p = Pager { cur: PageId::Clock, last: l.clone(), ..Default::default() };
+        p.swipe_v(-20.0, 480, now);
+        assert!(!p.favs_open(), "zu kurz gewischt");
+        p.swipe_v(-150.0, 480, now);
+        assert!(p.favs_open() && p.moving(now) && p.favs_up(now) < 0.1, "gleitet von unten herein");
+        let t = settle(&mut p, &l, now);
+        assert!(p.resting_on(PageId::Home, t) && !p.resting_on(PageId::Clock, t));
+        assert_eq!(p.favs_up(t), 1.0);
+        // waagrecht wischen blättert darunter nicht
+        p.drag(&l, -300.0, W, t);
+        p.release(&l, -300.0, -1.0, W, t);
+        assert_eq!(p.cur, PageId::Clock);
+        p.swipe_v(150.0, 480, t);
+        let t = settle(&mut p, &l, t);
+        assert!(p.resting_on(PageId::Clock, t) && p.favs_up(t) == 0.0, "nach unten: wieder zu");
+        // ohne Antippen von selbst zu
+        p.swipe_v(-150.0, 480, t);
+        p.touched(t + Duration::from_secs(60));
+        p.update(&l, W, t + FAVS_IDLE);
+        assert!(p.favs_open(), "Antippen verlängert");
+        p.update(&l, W, t + FAVS_IDLE + Duration::from_secs(61));
+        assert!(!p.favs_open());
+        // IDA zeigt sie, und eine andere Seite schließt sie wieder
+        assert!(p.show(&l, PageId::Home, W, t));
+        assert!(p.favs_open());
+        assert!(p.show(&l, PageId::Weather, W, t));
+        assert!(!p.favs_open());
+        assert_eq!(PageId::from_name("uhrwetter"), Some(PageId::Weather));
     }
 
     #[test]
@@ -345,7 +451,7 @@ mod tests {
         p.drag(&aus, -300.0, W, spaeter);
         p.release(&aus, -300.0, 0.0, W, spaeter);
         p.update(&aus, W, now + AUTO_RETURN * 4);
-        assert_eq!(p.cur, PageId::ClockWeather, "neben der Uhr");
+        assert_eq!(p.cur, PageId::Weather, "rechts neben der Uhr");
     }
 
     #[test]
@@ -388,8 +494,9 @@ mod tests {
         let l = list(true, true);
         r.update(&l, W, now);
         assert_eq!(r.cur, PageId::Timer);
-        r.drag(&l, 300.0, W, now);
-        r.release(&l, 300.0, 0.0, W, now);
+        let t = settle(&mut r, &l, now);
+        r.drag(&l, 300.0, W, t);
+        r.release(&l, 300.0, 0.0, W, t);
         assert_eq!(r.cur, PageId::Clock);
         r.update(&l, W, now + AUTO_RETURN * 2);
         assert_eq!(r.cur, PageId::Clock);

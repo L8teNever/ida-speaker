@@ -794,7 +794,6 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_card = screen::Renderer::new(fb.w, fb.h);
         // liegt gerade die Antwort-Karte über den Seiten?
         let mut carding = false;
-        let mut page_clockw = screen::Renderer::new(fb.w, fb.h);
         let mut page_weather = screen::Renderer::new(fb.w, fb.h);
         if let Ok(text) = std::fs::read_to_string(FAV_FILE) {
             app.lock().unwrap().smart.load_favorites(&text);
@@ -847,7 +846,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             let ask = {
                 let mut a = app.lock().unwrap();
                 let listing = a.menu.as_ref().is_some_and(|m| m.page == menu::Page::Percent || matches!(m.lib.view, menu::LibView::Devices | menu::LibView::Order));
-                if lit && (listing || a.pager.cur == pages::PageId::Home) { a.smart.request(now) } else { None }
+                if lit && (listing || a.pager.favs_open()) { a.smart.request(now) } else { None }
             };
             if let Some(q) = ask {
                 usb::send_up(&q);
@@ -890,7 +889,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             };
             let timer = timer_left(cur.as_ref(), now);
             let list = pages::list(timer.is_some(), media.is_some());
-            let (pos, sliding) = {
+            let (pos, sliding, up) = {
                 let mut a = app.lock().unwrap();
                 a.pager.update(&list, fw, now);
                 if let Some(req) = a.page_req.take() {
@@ -903,7 +902,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         None => tracing::info!("Display: unbekannte Seite {req}"),
                     }
                 }
-                (a.pager.pos(&list, fw, now), a.pager.moving(now))
+                (a.pager.pos(&list, fw, now), a.pager.moving(now), a.pager.favs_up(now))
             };
             if !on {
                 if let Some(b) = backlight.as_mut() {
@@ -1023,11 +1022,11 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let tiles: Vec<(String, String, bool)> = smart.favorites.iter().map(|f| smart.device(&f.id)).map(|d| (d.name.clone(), d.label(), d.is_on())).collect();
                 dirty |= page_home.set_home(&screen::HomeView { tiles: &tiles, status: &smart.error });
             }
-            // Wetter: neu fragen, wenn eine der beiden Seiten zu sehen ist
+            // Wetter: neu fragen, wenn die Seite zu sehen ist
             {
                 let (ask, wx) = {
                     let mut a = app.lock().unwrap();
-                    let seen = matches!(a.pager.cur, pages::PageId::ClockWeather | pages::PageId::Weather);
+                    let seen = a.pager.cur == pages::PageId::Weather;
                     let ask = if seen { a.weather.request(now) } else { None };
                     (ask, a.weather.clone())
                 };
@@ -1036,9 +1035,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 }
                 let today = today_days();
                 let weekday = |day: i64| cal::WEEKDAYS[(day - cal::monday(day, 0)) as usize];
-                let date = format!("{}, {}", weekday(today), cal::short(today));
                 let status = if wx.error.is_empty() { "Lade Wetter …" } else { wx.error.as_str() };
-                dirty |= page_clockw.set_clock_weather(&hhmm, &date, wx.now.as_ref(), status, if level <= 30 { 150 } else { 255 });
                 let days: Vec<(String, weather::Slot)> = wx
                     .days
                     .iter()
@@ -1071,13 +1068,16 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         pages::PageId::Lyrics => &page_lyrics,
                         pages::PageId::Calendar => &page_week,
                         pages::PageId::Home => &page_home,
-                        pages::PageId::ClockWeather => &page_clockw,
                         pages::PageId::Weather => &page_weather,
                     })
                     .collect();
                 r.compose(&shown, pos);
                 r.glow(mode, t, level, timer);
-                r.dots(list.len(), pos);
+                if up > 0.0 {
+                    r.slide_up(&page_home, up);
+                } else {
+                    r.dots(list.len(), pos);
+                }
                 r.volume_hud(hud_val, vol_a);
                 fb.blit(&r.buf, r.w, r.h);
                 dirty = false;
@@ -1127,13 +1127,16 @@ fn on_gesture(app: &App, g: touch::Gesture, w: usize, h: usize, lit: bool, now: 
             }
             None
         }
-        touch::Gesture::ScrollEnd { at, .. } => {
+        touch::Gesture::ScrollEnd { dy, at } => {
             if let Some(m) = a.menu.as_mut() {
                 m.scroll_end();
                 None
             } else if !lit {
                 Some(at) // weckt nur
             } else {
+                // von unten nach oben: Favoriten; nach unten: wieder weg
+                a.pager.swipe_v(dy, h, now);
+                a.pager.touched(now);
                 None
             }
         }

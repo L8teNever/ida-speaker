@@ -818,6 +818,8 @@ impl Renderer {
         self.key = key;
         self.clear_page();
         let w = self.w as f32;
+        // Griff oben: die Seite geht mit Wischen nach unten wieder weg
+        self.fill_rrect(w / 2.0 - 34.0, 7.0, 68.0, 6.0, 3.0, 0x5a5a5a);
         for (i, (x, y, bw, bh)) in home_buttons().into_iter().enumerate() {
             self.fill_rrect(x, y, bw, bh, 14.0, 0x262626);
             self.text(if i == 0 { "Alle Geräte" } else { "Ordnen" }, 21.0, x + bw / 2.0, y + bh / 2.0 + 8.0, 0xffffff, 1, bw - 16.0);
@@ -890,34 +892,6 @@ impl Renderer {
                 }
             }
         }
-    }
-
-    /// Uhr mit Wetter: große Uhrzeit, darunter Datum und das Wetter von jetzt. Liefert true bei Änderung.
-    pub fn set_clock_weather(&mut self, hhmm: &str, date: &str, now: Option<&Now>, status: &str, gray: u8) -> bool {
-        let key = format!("clockw|{hhmm}|{date}|{now:?}|{status}|{gray}");
-        if self.key == key {
-            return false;
-        }
-        self.key = key;
-        self.clear_page();
-        let (w, h) = (self.w as f32, self.h as f32);
-        let m = GLOW + 24.0;
-        let mut px = h * 0.44;
-        let width = Self::text_width(&self.font, hhmm, px, true);
-        if width > w - 2.0 * m {
-            px *= (w - 2.0 * m) / width;
-        }
-        let base = h * 0.46;
-        self.draw_text(hhmm, px, w / 2.0, base, gray, true, true);
-        self.text(date, 28.0, w / 2.0, base + 52.0, 0x8a8a8a, 1, w - 2.0 * m);
-        match now {
-            Some(n) => {
-                self.weather_icon(n.icon, w / 2.0 - 140.0, base + 122.0, 36.0);
-                self.text(&format!("{}°  {}", n.temp, n.text), 38.0, w / 2.0 - 84.0, base + 136.0, 0xffffff, 0, w / 2.0 + 60.0);
-            }
-            None => self.text(status, 22.0, w / 2.0, base + 130.0, 0x8a8a8a, 1, w - 2.0 * m),
-        }
-        true
     }
 
     /// Wetter-Seite: oben jetzt, darunter die nächsten Stunden, unten die nächsten Tage. Liefert true bei Änderung.
@@ -1039,6 +1013,16 @@ impl Renderer {
                 self.buf[row + lo..row + hi].copy_from_slice(&p.buf[row + slo..row + shi]);
             }
         }
+    }
+
+    /// Seite von unten über das Bild schieben (`up` 0 = noch nicht zu sehen, 1 = ganz)
+    pub fn slide_up(&mut self, page: &Renderer, up: f32) {
+        if page.w != self.w || page.h != self.h {
+            return;
+        }
+        let top = ((1.0 - up.clamp(0.0, 1.0)) * self.h as f32).round() as usize * self.w;
+        let n = self.buf.len() - top;
+        self.buf[top..].copy_from_slice(&page.buf[..n]);
     }
 
     /// Punkte unten in der Mitte (eine pro Seite): die aktuelle ist ein breiter weißer Strich, beim Wischen fließend.
@@ -1505,6 +1489,14 @@ mod tests {
         let tiles: Vec<(String, String, bool)> = (0..9).map(|i| (format!("Lampe {i}"), "An · 60 %".into(), i % 2 == 0)).collect();
         home.set_home(&HomeView { tiles: &tiles, status: "" });
         let mut out = Renderer::new(w, h);
+        // Favoriten halb von unten hereingeschoben
+        out.compose(&[&week], 0.0);
+        out.slide_up(&home, 0.5);
+        assert_eq!(out.buf[..w * h / 2], week.buf[..w * h / 2]);
+        assert_eq!(out.buf[w * h / 2..], home.buf[..w * h / 2]);
+        if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+            dump(&out, &format!("{dir}/favoriten-halb.ppm"));
+        }
         for (name, page) in [("woche", &week), ("home", &home)] {
             for (mode_name, mode) in [("ruhig", Mode::Idle), ("hoert", Mode::Speech)] {
                 out.compose(&[page], 0.0);

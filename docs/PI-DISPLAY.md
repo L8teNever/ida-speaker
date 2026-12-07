@@ -44,6 +44,8 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 
 ## Stand pi-station 0.6.17 (2026-12-07): Antwort-Karten
 
+- Seitenreihenfolge (`pi/src/pages.rs`): Songtext · Spotify · **Uhr** · Timer · Wetter · Kalender. Die Smart-Home-Favoriten
+  kommen mit Wischen von unten nach oben über die Seite; zu mit Wischen nach unten oder nach 2 Minuten ohne Antippen.
 - Solange man mit IDA redet, liegt eine Karte über den Seiten (`pi/src/card.rs`, `Renderer::set_card`): erst das Verstandene
   groß, dann klein oben die Frage und groß die Antwort. Das Rand-Leuchten bleibt. Sie bleibt nach dem Gespräch 30 s
   (nur ein Befehl: 4 s, große Karte: 45 s), Antippen oder Wischen schließt sie.
