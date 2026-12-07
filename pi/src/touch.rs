@@ -37,7 +37,12 @@ pub enum Gesture {
     Scroll { dy: f32 },
     /// Scrollen zu Ende
     ScrollEnd { dy: f32, at: Tap },
+    /// lange gedrückt (beim Loslassen, Finger kaum bewegt)
+    Hold(Tap),
 }
+
+/// Ab so langem Liegen ist es langes Drücken
+pub const HOLD: Duration = Duration::from_millis(600);
 
 /// Weg ab dem Moment, ab dem es Wischen ist (sonst springt die Seite beim Losgehen um SWIPE_START)
 fn soft(dx: f32) -> f32 {
@@ -52,6 +57,7 @@ pub struct Tracker {
     vx: f32,
     swiping: bool,
     scrolling: bool,
+    since: Option<Instant>,
 }
 
 impl Tracker {
@@ -63,6 +69,7 @@ impl Tracker {
             self.vx = 0.0;
             self.swiping = false;
             self.scrolling = false;
+            self.since = Some(now);
             return None;
         };
         if let Some(t) = self.last.2 {
@@ -92,6 +99,11 @@ impl Tracker {
         let (x, y, _) = self.last;
         if self.scrolling {
             return Some(Gesture::ScrollEnd { dy: soft(y - sy), at: Tap { x, y } });
+        }
+        // beim Loslassen zählt die Zeit (ein ruhiger Finger meldet zwischendurch nichts)
+        let held = matches!((self.since, self.last.2), (Some(a), Some(b)) if b.saturating_duration_since(a) >= HOLD);
+        if !self.swiping && held {
+            return Some(Gesture::Hold(Tap { x, y }));
         }
         Some(if self.swiping { Gesture::Release { dx: soft(x - sx), vx: self.vx, at: Tap { x, y } } } else { Gesture::Tap(Tap { x, y }) })
     }
@@ -212,6 +224,15 @@ mod tests {
         assert_eq!(scale(0, (0, 799), 800), 0.0);
         assert!((scale(400, (0, 800), 800) - 400.0).abs() < 0.01);
         assert_eq!(scale(5000, (0, 4095), 480), 479.0);
+    }
+
+    #[test]
+    fn lange_druecken() {
+        let t0 = Instant::now();
+        let mut tr = Tracker::default();
+        tr.moved(100.0, 100.0, t0);
+        tr.moved(104.0, 102.0, t0 + HOLD);
+        assert_eq!(tr.up(), Some(Gesture::Hold(Tap { x: 104.0, y: 102.0 })));
     }
 
     #[test]

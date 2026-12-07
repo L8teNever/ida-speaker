@@ -104,6 +104,43 @@ pub fn week_hit(w: usize, h: usize, x: f32, y: f32) -> Option<WeekHit> {
     (y >= WEEK_TOP && y < WEEK_TOP + 7.0 * row).then(|| WeekHit::Day(((y - WEEK_TOP) / row) as usize))
 }
 
+/// Favoriten-Seite: Kacheln (Name, Zustand, an)
+pub struct HomeView<'a> {
+    pub tiles: &'a [(String, String, bool)],
+    pub status: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HomeHit {
+    All,
+    Order,
+    Tile(usize),
+}
+
+/// Höchstens so viele Kacheln (3 × 3); sie enden über den Ecken für Menü und Lautstärke
+pub const TILES: usize = 9;
+
+fn home_buttons() -> [(f32, f32, f32, f32); 2] {
+    [(30.0, 20.0, 210.0, 48.0), (252.0, 20.0, 150.0, 48.0)]
+}
+
+fn tile_rect(w: usize, h: usize, i: usize) -> (f32, f32, f32, f32) {
+    let (tw, th) = ((w as f32 - 60.0) / 3.0, (h as f32 - 76.0 - 124.0) / 3.0);
+    (30.0 + (i % 3) as f32 * tw + 4.0, 76.0 + (i / 3) as f32 * th + 4.0, tw - 8.0, th - 8.0)
+}
+
+pub fn home_hit(w: usize, h: usize, x: f32, y: f32, n: usize) -> Option<HomeHit> {
+    let on = |(bx, by, bw, bh): (f32, f32, f32, f32)| x >= bx && x < bx + bw && y >= by && y < by + bh;
+    let [all, order] = home_buttons();
+    if on(all) {
+        return Some(HomeHit::All);
+    }
+    if on(order) {
+        return Some(HomeHit::Order);
+    }
+    (0..n.min(TILES)).find(|&i| on(tile_rect(w, h, i))).map(HomeHit::Tile)
+}
+
 pub struct MediaView<'a> {
     pub track: &'a str,
     pub artist: &'a str,
@@ -656,6 +693,35 @@ impl Renderer {
         }
         if !v.status.is_empty() {
             self.text(v.status, 18.0, w / 2.0, self.h as f32 - 52.0, 0xffd166, 1, w - 260.0);
+        }
+        true
+    }
+
+    /// Smart-Home-Seite: oben „Alle Geräte“ und „Ordnen“, darunter die Favoriten als Kacheln
+    pub fn set_home(&mut self, v: &HomeView) -> bool {
+        let key = format!("home|{:?}|{}", v.tiles, v.status);
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let w = self.w as f32;
+        for (i, (x, y, bw, bh)) in home_buttons().into_iter().enumerate() {
+            self.fill_rrect(x, y, bw, bh, 14.0, 0x262626);
+            self.text(if i == 0 { "Alle Geräte" } else { "Ordnen" }, 21.0, x + bw / 2.0, y + bh / 2.0 + 8.0, 0xffffff, 1, bw - 16.0);
+        }
+        for (i, (name, state, on)) in v.tiles.iter().take(TILES).enumerate() {
+            let (x, y, tw, th) = tile_rect(self.w, self.h, i);
+            self.fill_rrect(x, y, tw, th, 14.0, if *on { 0x5c4a12 } else { 0x1c1c1c });
+            self.text(name, 20.0, x + 14.0, y + th / 2.0 - 4.0, 0xffffff, 0, tw - 28.0);
+            self.text(state, 17.0, x + 14.0, y + th / 2.0 + 24.0, if *on { 0xffd166 } else { 0x9a9a9a }, 0, tw - 28.0);
+        }
+        if v.tiles.is_empty() {
+            self.text("Noch keine Favoriten", 26.0, w / 2.0, self.h as f32 / 2.0 - 16.0, 0xdddddd, 1, w - 80.0);
+            self.text("Unter „Alle Geräte“ mit dem Stern hinzufügen", 19.0, w / 2.0, self.h as f32 / 2.0 + 20.0, 0x8a8a8a, 1, w - 80.0);
+        }
+        if !v.status.is_empty() {
+            self.text(v.status, 18.0, w / 2.0, self.h as f32 - 62.0, 0xffd166, 1, w - 260.0);
         }
         true
     }

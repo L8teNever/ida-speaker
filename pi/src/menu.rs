@@ -55,6 +55,8 @@ pub enum Purpose {
     Room,
     /// Suche in Spotify
     Search,
+    /// Geräteliste filtern
+    Filter,
 }
 
 /// Eintrag in der Liste (Playlist, Lied)
@@ -76,6 +78,20 @@ pub enum LibView {
     Search,
     /// Termine eines Tages (Überschrift), aus dem Kalender
     Day(String),
+    /// alle Smart-Home-Geräte, mit Suche und Stern
+    Devices,
+    /// Favoriten ordnen
+    Order,
+}
+
+/// Prozent-Einstellung (Rollladen, Helligkeit)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Percent {
+    pub id: String,
+    pub name: String,
+    pub value: i64,
+    /// aus der Geräteliste geöffnet (Zurück führt dorthin)
+    pub from_list: bool,
 }
 
 /// Playlist-Bildschirm (von der Spotify-Seite aus): Playlists, ihre Lieder, Suche
@@ -90,11 +106,14 @@ pub struct Lib {
     /// Verschiebung der Liste in Pixeln (0 = ganz oben)
     pub scroll: f32,
     drag_base: f32,
+    /// alle Geräte (ungefiltert) und der Suchtext dazu
+    pub all: Vec<LibItem>,
+    pub filter: String,
 }
 
 impl Default for Lib {
     fn default() -> Lib {
-        Lib { view: LibView::Playlists, items: Vec::new(), root: Vec::new(), loading: false, error: String::new(), scroll: 0.0, drag_base: 0.0 }
+        Lib { view: LibView::Playlists, items: Vec::new(), root: Vec::new(), loading: false, error: String::new(), scroll: 0.0, drag_base: 0.0, all: Vec::new(), filter: String::new() }
     }
 }
 
@@ -111,6 +130,15 @@ impl Lib {
         self.scroll = 0.0;
         self.drag_base = 0.0;
         self.loading = false;
+    }
+
+    /// Geräteliste neu (Stelle in der Liste bleibt), gefiltert nach dem Suchtext
+    pub fn set_devices(&mut self, all: Vec<LibItem>, error: &str, loaded: bool) {
+        self.all = all;
+        self.error = error.to_string();
+        self.loading = !loaded && error.is_empty();
+        let f = self.filter.to_lowercase();
+        self.items = self.all.iter().filter(|i| i.name.to_lowercase().contains(&f)).cloned().collect();
     }
 
     /// Antwort des Servers (`library`) übernehmen, wenn sie zur offenen Ansicht passt
@@ -151,6 +179,7 @@ pub enum Page {
     Update,
     Brightness,
     Library,
+    Percent,
 }
 
 /// Was main.rs tun soll
@@ -168,6 +197,13 @@ pub enum Action {
     LibRequest { action: String, id: String, q: String },
     /// Lied oder Playlist abspielen (Spotify-URI); das Menü schließt sich
     LibPlay(String),
+    /// Gerät umschalten
+    HomeToggle(String),
+    /// Gerät auf Prozent stellen
+    HomeSet { id: String, value: i64 },
+    FavToggle(String),
+    FavMove(usize, i32),
+    FavDel(usize),
     Reboot,
 }
 
@@ -195,6 +231,12 @@ pub enum Btn {
     LibItem(usize),
     LibSearch,
     LibPlayAll,
+    Star(usize),
+    Up(usize),
+    Down(usize),
+    Del(usize),
+    Pct(i64),
+    PctStep(i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -227,11 +269,12 @@ pub struct Menu {
     /// letztes Antippen (schließt sich nach IDLE_CLOSE)
     pub last: Instant,
     pub lib: Lib,
+    pub pct: Percent,
 }
 
 impl Menu {
     pub fn new(now: Instant) -> Menu {
-        Menu { page: Page::Main, text: String::new(), shift: false, symbols: false, nets: None, msg: String::new(), confirm_reboot: false, last: now, lib: Lib::default() }
+        Menu { page: Page::Main, text: String::new(), shift: false, symbols: false, nets: None, msg: String::new(), confirm_reboot: false, last: now, lib: Lib::default(), pct: Percent::default() }
     }
 
     /// Playlist-Bildschirm (die Liste kommt vom Server, `loading` bis dahin)
@@ -250,6 +293,34 @@ impl Menu {
         m
     }
 
+    /// Geräteliste oder Favoriten ordnen (Einträge setzt main.rs)
+    pub fn smart(view: LibView, now: Instant) -> Menu {
+        let mut m = Menu::library(now);
+        m.lib.view = view;
+        m
+    }
+
+    /// Prozent-Einstellung direkt (von der Favoriten-Seite)
+    pub fn percent(id: String, name: String, value: i64, now: Instant) -> Menu {
+        let mut m = Menu::new(now);
+        m.page = Page::Percent;
+        m.pct = Percent { id, name, value, from_list: false };
+        m
+    }
+
+    /// Langes Drücken: in der Geräteliste öffnet es bei Rollladen und Licht die Prozent-Einstellung
+    pub fn hold(&mut self, w: usize, h: usize, x: f32, y: f32, now: Instant) -> bool {
+        self.last = now;
+        if self.page != Page::Library || self.lib.view != LibView::Devices || y < TOP {
+            return false;
+        }
+        let Some(Btn::LibItem(i)) = buttons(self, w, h).into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| b) else { return false };
+        let Some(it) = self.lib.items.get(i).filter(|i| i.kind == "dim") else { return false };
+        self.pct = Percent { id: it.id.clone(), name: it.name.clone(), value: it.sub.rsplit_once("· ").and_then(|(_, p)| p.trim_end_matches(" %").parse().ok()).unwrap_or(0), from_list: true };
+        self.page = Page::Percent;
+        true
+    }
+
     /// Liste scrollen: Finger ist `dy` Pixel nach unten gewandert (die Liste folgt)
     pub fn scroll(&mut self, dy: f32, h: usize, now: Instant) {
         self.last = now;
@@ -265,7 +336,7 @@ impl Menu {
 
     /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
     pub fn key(&self) -> String {
-        format!("{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
+        format!("{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
     }
 
     /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
@@ -274,7 +345,7 @@ impl Menu {
         let Some(b) = buttons(self, w, h).into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| b) else {
             return Action::None;
         };
-        if matches!(b, Btn::LibItem(_)) && y < TOP {
+        if matches!(b, Btn::LibItem(_) | Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) && y < TOP {
             return Action::None; // Kopfzeile, die Liste läuft dahinter
         }
         if b != Btn::Reboot {
@@ -283,7 +354,21 @@ impl Menu {
         match b {
             Btn::Close => return Action::Close,
             Btn::Back => {
+                if self.page == Page::Percent {
+                    if !self.pct.from_list {
+                        return Action::Close;
+                    }
+                    self.page = Page::Library;
+                    return Action::None;
+                }
+                if self.page == Page::Keyboard(Purpose::Filter) {
+                    self.page = Page::Library;
+                    return Action::None;
+                }
                 if self.page == Page::Library {
+                    if matches!(self.lib.view, LibView::Devices | LibView::Order) {
+                        return Action::Close;
+                    }
                     if matches!(self.lib.view, LibView::Playlists | LibView::Day(_)) {
                         return Action::Close;
                     }
@@ -301,7 +386,30 @@ impl Menu {
                 };
                 self.msg.clear();
             }
-            Btn::LibSearch => self.keyboard(Purpose::Search, ""),
+            Btn::LibSearch => {
+                if self.lib.view == LibView::Devices {
+                    let f = self.lib.filter.clone();
+                    self.keyboard(Purpose::Filter, &f);
+                } else {
+                    self.keyboard(Purpose::Search, "");
+                }
+            }
+            Btn::Star(i) => {
+                if let Some(it) = self.lib.items.get(i) {
+                    return Action::FavToggle(it.id.clone());
+                }
+            }
+            Btn::Up(i) => return Action::FavMove(i, -1),
+            Btn::Down(i) => return Action::FavMove(i, 1),
+            Btn::Del(i) => return Action::FavDel(i),
+            Btn::Pct(_) | Btn::PctStep(_) => {
+                self.pct.value = match b {
+                    Btn::Pct(v) => v,
+                    Btn::PctStep(d) => (self.pct.value + d).clamp(0, 100),
+                    _ => self.pct.value,
+                };
+                return Action::HomeSet { id: self.pct.id.clone(), value: self.pct.value };
+            }
             Btn::LibPlayAll => {
                 if let LibView::Tracks(p) = &self.lib.view {
                     return Action::LibPlay(p.uri.clone());
@@ -309,8 +417,11 @@ impl Menu {
             }
             Btn::LibItem(i) => {
                 let Some(it) = self.lib.items.get(i).cloned() else { return Action::None };
-                if it.kind == "event" {
+                if it.kind == "event" || self.lib.view == LibView::Order {
                     return Action::None;
+                }
+                if self.lib.view == LibView::Devices {
+                    return Action::HomeToggle(it.id);
                 }
                 if it.kind == "playlist" {
                     self.lib.view = LibView::Tracks(it.clone());
@@ -398,6 +509,15 @@ impl Menu {
                         self.lib.loading = true;
                         self.lib.error.clear();
                         return Action::LibRequest { action: "search".into(), id: String::new(), q };
+                    }
+                    Page::Keyboard(Purpose::Filter) => {
+                        self.page = Page::Library;
+                        self.lib.filter = text.trim().to_string();
+                        self.lib.scroll = 0.0;
+                        self.lib.drag_base = 0.0;
+                        let (all, err) = (self.lib.all.clone(), self.lib.error.clone());
+                        let loaded = !self.lib.loading;
+                        self.lib.set_devices(all, &err, loaded);
                     }
                     Page::Keyboard(Purpose::Room) => {
                         let room = text.trim().to_string();
@@ -501,14 +621,36 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((top_btn(M), Btn::Back));
             match &m.lib.view {
                 LibView::Tracks(p) if !p.uri.is_empty() => v.push((top_btn(w - M - 150.0), Btn::LibPlayAll)),
-                LibView::Tracks(_) | LibView::Day(_) => {}
+                LibView::Tracks(_) | LibView::Day(_) | LibView::Order => {}
                 _ => v.push((top_btn(w - M - 150.0), Btn::LibSearch)),
             }
             for i in 0..m.lib.items.len() {
                 let y = TOP + 4.0 + i as f32 * ROW - m.lib.scroll;
                 if y + ROW > TOP && y < h {
-                    v.push((Rect { x: M, y, w: w - 2.0 * M, h: ROW - 6.0 }, Btn::LibItem(i)));
+                    let (full, rh) = (w - 2.0 * M, ROW - 6.0);
+                    match m.lib.view {
+                        LibView::Devices => {
+                            v.push((Rect { x: M, y, w: full - 80.0, h: rh }, Btn::LibItem(i)));
+                            v.push((Rect { x: M + full - 72.0, y, w: 72.0, h: rh }, Btn::Star(i)));
+                        }
+                        LibView::Order => {
+                            v.push((Rect { x: M, y, w: full - 240.0, h: rh }, Btn::LibItem(i)));
+                            for (k, b) in [Btn::Up(i), Btn::Down(i), Btn::Del(i)].into_iter().enumerate() {
+                                v.push((Rect { x: M + full - 232.0 + k as f32 * 80.0, y, w: 72.0, h: rh }, b));
+                            }
+                        }
+                        _ => v.push((Rect { x: M, y, w: full, h: rh }, Btn::LibItem(i))),
+                    }
                 }
+            }
+        }
+        Page::Percent => {
+            v.push((top_btn(M), Btn::Back));
+            v.push((Rect { x: M, y: TOP + 40.0, w: 120.0, h: 100.0 }, Btn::PctStep(-10)));
+            v.push((Rect { x: w - M - 120.0, y: TOP + 40.0, w: 120.0, h: 100.0 }, Btn::PctStep(10)));
+            let bw = (w - 2.0 * M) / 5.0;
+            for (k, p) in [0, 25, 50, 75, 100].into_iter().enumerate() {
+                v.push((Rect { x: M + k as f32 * bw + 4.0, y: TOP + 220.0, w: bw - 8.0, h: 84.0 }, Btn::Pct(p)));
             }
         }
         Page::Brightness => {
@@ -538,6 +680,12 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Bright => "Helligkeit".into(),
         Btn::LibSearch => "Suche".into(),
         Btn::LibPlayAll => "Abspielen".into(),
+        Btn::Star(i) => if m.lib.items.get(i).is_some_and(|x| x.uri == "fav") { "★".into() } else { "☆".into() },
+        Btn::Up(_) => "↑".into(),
+        Btn::Down(_) => "↓".into(),
+        Btn::Del(_) => "✕".into(),
+        Btn::Pct(p) => format!("{p} %"),
+        Btn::PctStep(d) => if d < 0 { "−".into() } else { "+".into() },
         Btn::LibItem(i) => m.lib.items.get(i).map(|x| x.name.clone()).unwrap_or_default(),
         Btn::BrightDown => "−".into(),
         Btn::BrightUp => "+".into(),
@@ -551,7 +699,7 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Space => "Leerzeichen".into(),
         Btn::Ok => match m.page {
             Page::Keyboard(Purpose::WifiPass(_)) => "Verbinden".into(),
-            Page::Keyboard(Purpose::Search) => "Suchen".into(),
+            Page::Keyboard(Purpose::Search | Purpose::Filter) => "Suchen".into(),
             _ => "Speichern".into(),
         },
         Btn::UpdateStation => "Station aktualisieren".into(),
@@ -587,6 +735,29 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
     if m.page == Page::Library {
         // Liste zuerst, dann die Kopfzeile darüber (die Liste läuft dahinter durch)
         for (rc, b) in buttons(m, r.w, r.h) {
+            if matches!(b, Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) {
+                let fav = matches!(b, Btn::Star(i) if m.lib.items[i].uri == "fav");
+                r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, if fav { 0x5c4a12 } else { BG_BTN });
+                // Zeichen selbst zeichnen: die Schrift hat nicht jedes Symbol
+                let (cx, cy) = (rc.x + rc.w / 2.0, rc.y + rc.h / 2.0);
+                match b {
+                    Btn::Up(_) => r.fill_tri([(cx, cy - 11.0), (cx - 13.0, cy + 9.0), (cx + 13.0, cy + 9.0)], 0xffffff),
+                    Btn::Down(_) => r.fill_tri([(cx, cy + 11.0), (cx - 13.0, cy - 9.0), (cx + 13.0, cy - 9.0)], 0xffffff),
+                    Btn::Del(_) => r.text("x", 28.0, cx, cy + 9.0, 0xffffff, 1, rc.w),
+                    _ => {
+                        let c = if fav { 0xffd166 } else { 0x777777 };
+                        let p = |k: usize| {
+                            let a = std::f32::consts::PI * (k as f32 / 5.0) - std::f32::consts::FRAC_PI_2;
+                            let rad = if k % 2 == 0 { 16.0 } else { 7.0 };
+                            (cx + a.cos() * rad, cy + a.sin() * rad)
+                        };
+                        for k in 0..10 {
+                            r.fill_tri([(cx, cy), p(k), p(k + 1)], c);
+                        }
+                    }
+                }
+                continue;
+            }
             let Btn::LibItem(i) = b else { continue };
             let it = &m.lib.items[i];
             r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, BG_BTN);
@@ -622,8 +793,12 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
             LibView::Tracks(p) => p.name.clone(),
             LibView::Search => "Suche".into(),
             LibView::Day(t) => t.clone(),
+            LibView::Devices => if m.lib.filter.is_empty() { "Alle Geräte".into() } else { format!("Suche: {}", m.lib.filter) },
+            LibView::Order => "Favoriten ordnen".into(),
         },
         Page::Keyboard(Purpose::Search) => "Suche in Spotify".into(),
+        Page::Keyboard(Purpose::Filter) => "Gerät suchen".into(),
+        Page::Percent => m.pct.name.clone(),
     };
     let title_x = if m.page == Page::Main { M } else { M + 165.0 };
     r.text(&title, 30.0, title_x, 50.0, 0xffffff, 0, w - title_x - 180.0);
@@ -639,6 +814,14 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
             }
         }
         Page::Library => {}
+        Page::Percent => {
+            let (bx, bw) = (M + 144.0, w - 2.0 * (M + 144.0));
+            r.fill_rrect(bx, TOP + 80.0, bw, 20.0, 10.0, 0x262626);
+            if m.pct.value > 0 {
+                r.fill_rrect(bx, TOP + 80.0, (bw * m.pct.value as f32 / 100.0).max(20.0), 20.0, 10.0, 0xffd166);
+            }
+            r.text(&format!("{} %", m.pct.value), 36.0, w / 2.0, TOP + 160.0, 0xffffff, 1, w);
+        }
         Page::Wifi => match &m.nets {
             None => r.text("Suche WLANs …", 24.0, w / 2.0, h / 2.0, GRAY, 1, w),
             Some(n) if n.is_empty() => r.text("Kein WLAN gefunden", 24.0, w / 2.0, h / 2.0, GRAY, 1, w),
@@ -671,7 +854,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
     }
 
     for (rc, b) in buttons(m, r.w, r.h) {
-        if matches!(b, Btn::LibItem(_)) {
+        if matches!(b, Btn::LibItem(_) | Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) {
             continue; // schon gezeichnet (unter der Kopfzeile)
         }
         let bg = match b {
@@ -794,6 +977,45 @@ mod tests {
         m3.lib.apply(&json!({"kind": "playlists", "items": [{"name": "A", "sub": "", "uri": "u", "id": "a", "kind": "playlist"}], "error": ""}));
         m3.scroll(-30.0, 480, Instant::now());
         assert_eq!(m3.tap(800, 480, 400.0, 20.0, "simon", Instant::now()), Action::None);
+    }
+
+    #[test]
+    fn geraete_stern_prozent_ordnen() {
+        let now = Instant::now();
+        let item = |name: &str, id: &str, kind: &str, sub: &str| LibItem { name: name.into(), sub: sub.into(), uri: String::new(), id: id.into(), kind: kind.into() };
+        let mut m = Menu::smart(LibView::Devices, now);
+        m.lib.set_devices(vec![item("Bett", "light.bett", "dim", "An · 40 %"), item("PC", "switch.pc", "device", "Aus")], "", true);
+        assert_eq!(press(&mut m, Btn::LibItem(0)), Action::HomeToggle("light.bett".into()));
+        assert_eq!(press(&mut m, Btn::Star(1)), Action::FavToggle("switch.pc".into()));
+        // langes Drücken: nur wo es Prozent gibt
+        let (x, y) = center(&m, Btn::LibItem(1));
+        assert!(!m.hold(800, 480, x, y, now));
+        let (x, y) = center(&m, Btn::LibItem(0));
+        assert!(m.hold(800, 480, x, y, now));
+        assert_eq!((m.page.clone(), m.pct.value), (Page::Percent, 40));
+        assert_eq!(press(&mut m, Btn::PctStep(10)), Action::HomeSet { id: "light.bett".into(), value: 50 });
+        assert_eq!(press(&mut m, Btn::Pct(100)), Action::HomeSet { id: "light.bett".into(), value: 100 });
+        assert_eq!(press(&mut m, Btn::Back), Action::None);
+        assert_eq!(m.page, Page::Library);
+        // suchen filtert die Liste
+        press(&mut m, Btn::LibSearch);
+        for c in "pc".chars() {
+            press(&mut m, Btn::Key(c));
+        }
+        press(&mut m, Btn::Ok);
+        assert_eq!(m.lib.items.len(), 1);
+        assert_eq!(m.lib.items[0].id, "switch.pc");
+        assert_eq!(press(&mut m, Btn::Back), Action::Close);
+        // ordnen
+        let mut o = Menu::smart(LibView::Order, now);
+        o.lib.set_devices(vec![item("A", "light.a", "dim", ""), item("B", "light.b", "dim", "")], "", true);
+        assert_eq!(press(&mut o, Btn::Up(1)), Action::FavMove(1, -1));
+        assert_eq!(press(&mut o, Btn::Down(0)), Action::FavMove(0, 1));
+        assert_eq!(press(&mut o, Btn::Del(0)), Action::FavDel(0));
+        assert_eq!(press(&mut o, Btn::LibItem(0)), Action::None, "beim Ordnen wird nichts geschaltet");
+        // Prozent direkt von der Kachel: Zurück schließt
+        let mut p = Menu::percent("cover.a".into(), "Rollladen".into(), 20, now);
+        assert_eq!(press(&mut p, Btn::Back), Action::Close);
     }
 
     #[test]

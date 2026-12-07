@@ -9,6 +9,7 @@ mod lyrics;
 mod menu;
 mod pages;
 mod screen;
+mod smart;
 mod sys;
 mod touch;
 mod usb;
@@ -57,6 +58,8 @@ struct Inner {
     media: Option<Media>,
     /// Songtext zum aktuellen Lied (wird nachgeladen)
     lyrics: lyrics::Lookup,
+    /// Smart-Home-Geräte und Favoriten
+    smart: smart::Smart,
     /// Wochenübersicht aus dem Kalender
     cal: cal::Cal,
     /// Cover zum aktuellen Lied (wird nachgeladen)
@@ -207,6 +210,11 @@ fn on_station_msg(app: &App, v: &Value) {
             }
         }
         Some("calendar") => app.lock().unwrap().cal.apply(v, now),
+        Some("home") => {
+            let mut a = app.lock().unwrap();
+            a.smart.apply(v);
+            smart_menu(&mut a);
+        }
         Some("display") => {
             let until = v["until"].as_u64().unwrap_or(0);
             let mut a = app.lock().unwrap();
@@ -330,6 +338,21 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         }
         return menu::Action::None;
     }
+    if a.pager.resting_on(pages::PageId::Home, now) {
+        match screen::home_hit(w, h, tap.x, tap.y, a.smart.favorites.len()) {
+            Some(hit @ (screen::HomeHit::All | screen::HomeHit::Order)) => {
+                let view = if hit == screen::HomeHit::All { menu::LibView::Devices } else { menu::LibView::Order };
+                a.menu = Some(menu::Menu::smart(view, now));
+                smart_menu(&mut a);
+            }
+            Some(screen::HomeHit::Tile(i)) => {
+                let id = a.smart.favorites[i].id.clone();
+                return menu::Action::HomeToggle(id);
+            }
+            None => {}
+        }
+        return menu::Action::None;
+    }
     if !a.pager.resting_on(pages::PageId::Media, now) {
         return menu::Action::None;
     }
@@ -365,6 +388,57 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     menu::Action::None
 }
 
+/// Gespeicherte Favoriten (nur dieses Gerät)
+const FAV_FILE: &str = "/var/lib/ida/favorites.json";
+
+fn save_favorites(text: String) {
+    let _ = std::fs::create_dir_all("/var/lib/ida");
+    let tmp = format!("{FAV_FILE}.tmp");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, FAV_FILE)) {
+        tracing::warn!("Favoriten speichern: {e}");
+    }
+}
+
+/// Offene Geräteliste oder Favoriten-Reihenfolge neu füllen
+fn smart_menu(a: &mut Inner) {
+    let Some(m) = a.menu.as_mut() else { return };
+    let item = |d: smart::Device, fav: bool| menu::LibItem {
+        name: d.name.clone(),
+        sub: d.label(),
+        uri: if fav { "fav".into() } else { String::new() },
+        kind: if d.dimmable() { "dim".into() } else { "device".into() },
+        id: d.id,
+    };
+    match m.lib.view {
+        menu::LibView::Devices => {
+            let all = a.smart.devices.iter().map(|d| item(d.clone(), a.smart.is_fav(&d.id))).collect();
+            m.lib.set_devices(all, &a.smart.error, a.smart.loaded);
+        }
+        menu::LibView::Order => {
+            let all = a.smart.favorites.iter().map(|f| item(a.smart.device(&f.id), true)).collect();
+            m.lib.set_devices(all, "", true);
+        }
+        _ => {}
+    }
+}
+
+/// Langes Drücken: Prozent-Einstellung bei Rollladen und Licht. false = wie ein normales Antippen behandeln.
+fn on_hold(a: &mut Inner, tap: touch::Tap, w: usize, h: usize, now: Instant) -> bool {
+    if let Some(m) = a.menu.as_mut() {
+        return m.hold(w, h, tap.x, tap.y, now);
+    }
+    if !a.pager.resting_on(pages::PageId::Home, now) || menu::in_corner(h, tap.x, tap.y) {
+        return false;
+    }
+    let Some(screen::HomeHit::Tile(i)) = screen::home_hit(w, h, tap.x, tap.y, a.smart.favorites.len()) else { return false };
+    let d = a.smart.device(&a.smart.favorites[i].id);
+    if !d.dimmable() {
+        return false;
+    }
+    a.menu = Some(menu::Menu::percent(d.id, d.name, d.percent.unwrap_or(0), now));
+    true
+}
+
 /// Heute als Tageszahl (für den Kalender)
 fn today_days() -> i64 {
     let (y, m, d) = screen::local_date();
@@ -382,6 +456,26 @@ fn menu_msg(app: &App, msg: impl Into<String>) {
 async fn menu_action(app: App, act: menu::Action) {
     match act {
         menu::Action::None | menu::Action::Close => {}
+        menu::Action::HomeToggle(id) => {
+            usb::send_up(&json!({"type": "home", "action": "toggle", "id": id}));
+        }
+        menu::Action::HomeSet { id, value } => {
+            usb::send_up(&json!({"type": "home", "action": "position", "id": id, "value": value}));
+        }
+        act @ (menu::Action::FavToggle(_) | menu::Action::FavMove(..) | menu::Action::FavDel(_)) => {
+            let text = {
+                let mut a = app.lock().unwrap();
+                match act {
+                    menu::Action::FavToggle(id) => a.smart.toggle_fav(&id),
+                    menu::Action::FavMove(i, d) => a.smart.move_fav(i, d),
+                    menu::Action::FavDel(i) => a.smart.remove_fav(i),
+                    _ => {}
+                }
+                smart_menu(&mut a);
+                a.smart.favorites_json()
+            };
+            save_favorites(text);
+        }
         menu::Action::LibRequest { action, id, q } => {
             usb::send_up(&json!({"type": "library", "action": action, "id": id, "q": q}));
         }
@@ -615,6 +709,10 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_media = screen::Renderer::new(fb.w, fb.h);
         let mut page_lyrics = screen::Renderer::new(fb.w, fb.h);
         let mut page_week = screen::Renderer::new(fb.w, fb.h);
+        let mut page_home = screen::Renderer::new(fb.w, fb.h);
+        if let Ok(text) = std::fs::read_to_string(FAV_FILE) {
+            app.lock().unwrap().smart.load_favorites(&text);
+        }
         let mut backlight = screen::Backlight::find();
         if let Some(v) = std::fs::read_to_string(BRIGHT_FILE).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
             menu::BRIGHT.store(v.clamp(10, 100), std::sync::atomic::Ordering::Relaxed);
@@ -642,6 +740,15 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         rt.spawn(menu_action(app.clone(), act));
                     }
                 }
+            }
+            // Smart Home: neu fragen, solange die Geräte zu sehen sind (auch bei offener Liste)
+            let ask = {
+                let mut a = app.lock().unwrap();
+                let listing = a.menu.as_ref().is_some_and(|m| m.page == menu::Page::Percent || matches!(m.lib.view, menu::LibView::Devices | menu::LibView::Order));
+                if lit && (listing || a.pager.cur == pages::PageId::Home) { a.smart.request(now) } else { None }
+            };
+            if let Some(q) = ask {
+                usb::send_up(&q);
             }
             // Einstellungsmenü: füllt das ganze Display, schließt sich ohne Antippen nach 2 Minuten
             let menu_view = {
@@ -763,6 +870,12 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let status = if !view.error.is_empty() { view.error.as_str() } else if !view.loaded { "Lade Termine …" } else { "" };
                 dirty |= page_week.set_week(&screen::WeekView { title: &format!("{} – {}", cal::short(mon), cal::short(mon + 6)), rows: &rows, status });
             }
+            // Smart Home: Favoriten-Kacheln
+            {
+                let smart = app.lock().unwrap().smart.clone();
+                let tiles: Vec<(String, String, bool)> = smart.favorites.iter().map(|f| smart.device(&f.id)).map(|d| (d.name.clone(), d.label(), d.is_on())).collect();
+                dirty |= page_home.set_home(&screen::HomeView { tiles: &tiles, status: &smart.error });
+            }
             // Lautstärke-Anzeige: Balken gleitet zum neuen Wert
             // (ausgeblendet folgt er dem Wert, damit er beim Einblenden vom alten Stand losgleitet)
             hud_val = if vol_a > 0.0 && hud_shown { hud_val + (vol - hud_val) * 0.35 } else if vol_a > 0.0 { hud_val } else { vol };
@@ -777,6 +890,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         pages::PageId::Media => &page_media,
                         pages::PageId::Lyrics => &page_lyrics,
                         pages::PageId::Calendar => &page_week,
+                        pages::PageId::Home => &page_home,
                     })
                     .collect();
                 r.compose(&shown, pos);
@@ -812,6 +926,13 @@ fn on_gesture(app: &App, g: touch::Gesture, w: usize, h: usize, lit: bool, now: 
     let list = pages::list(timer, media);
     match g {
         touch::Gesture::Tap(t) => Some(t),
+        touch::Gesture::Hold(t) => {
+            if lit && on_hold(&mut a, t, w, h, now) {
+                None
+            } else {
+                Some(t)
+            }
+        }
         touch::Gesture::Drag { dx } => {
             if free {
                 a.pager.drag(&list, dx, w, now);
