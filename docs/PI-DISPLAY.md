@@ -46,6 +46,11 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 
 - Seitenreihenfolge (`pi/src/pages.rs`): Songtext · Spotify · **Uhr** · Timer · Wetter · Kalender. Die Smart-Home-Favoriten
   kommen mit Wischen von unten nach oben über die Seite; zu mit Wischen nach unten oder nach 2 Minuten ohne Antippen.
+- Einstellungen → „Handy in der Nähe“ (`pi/src/phone.rs`): „Handy koppeln“ macht die Station 2 Minuten als
+  „IDA Station“ sichtbar, das Handy koppelt in seinen Bluetooth-Einstellungen, der Pi nimmt ohne Code an. Gekoppelt
+  kennt er die feste Adresse (die wechselnden Adressen stören nicht). Danach `l2ping` alle 25 s (weg: 10 s), dabei
+  Signal per `hcitool rssi`. Reichweite: „Grenze hier“ (Signal jetzt − 2), Näher/Weiter, Überall (keine Grenze).
+  „Weg“ erst nach 3 Fehlschlägen in Folge. Gemerkt in `/var/lib/ida/phone`, Zustand in `/api/status` → `phone`.
 - Einstellungen → „Display drehen“ dreht Bild (`Fb::flip`) und Touch (`Gesture::rotated`) um 180°, gemerkt in
   `/var/lib/ida/flip`.
 - Solange man mit IDA redet, liegt eine Karte über den Seiten (`pi/src/card.rs`, `Renderer::set_card`): erst das Verstandene

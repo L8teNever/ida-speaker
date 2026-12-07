@@ -9,6 +9,7 @@ mod gateway;
 mod lyrics;
 mod menu;
 mod pages;
+mod phone;
 mod photos;
 mod screen;
 mod smart;
@@ -654,6 +655,21 @@ async fn menu_action(app: App, act: menu::Action) {
         }
         menu::Action::SyncMeasure => measure_sync(app).await,
         menu::Action::SaveSync => save_sync(),
+        menu::Action::PhonePair => {
+            let a = app.clone();
+            let r = phone::pair(move |m| menu_msg(&a, m)).await;
+            menu_msg(&app, match r {
+                Ok(p) => format!("Gekoppelt: {} ist da", p.name),
+                Err(e) => e,
+            });
+        }
+        menu::Action::PhoneRemove => phone::remove().await,
+        menu::Action::PhoneHere => menu_msg(&app, match phone::limit_here() {
+            Ok(l) => format!("Grenze gesetzt: {l}"),
+            Err(e) => e,
+        }),
+        menu::Action::PhoneStep(d) => phone::step_limit(d),
+        menu::Action::PhoneAll => phone::limit_off(),
         menu::Action::SaveFlip => {
             let _ = std::fs::create_dir_all("/var/lib/ida");
             if let Err(e) = std::fs::write(FLIP_FILE, if menu::flipped() { "1" } else { "0" }) {
@@ -852,6 +868,7 @@ async fn main() {
     }
     spawn_display(app.clone(), tokio::runtime::Handle::current());
     tokio::spawn(hint_loop(app.clone()));
+    tokio::spawn(phone::run());
     {
         let (a1, a2) = (app.clone(), app.clone());
         tokio::spawn(board::provision_loop(move |m| a1.lock().unwrap().board_msg = m, move || a2.lock().unwrap().room.clone()));
@@ -1298,6 +1315,7 @@ async fn status(State(app): State<App>) -> Json<Value> {
     v["display"] = json!(shown.map(|s| s.mode).unwrap_or_else(|| "idle".into()));
     v["board_msg"] = json!(app.lock().unwrap().board_msg.clone());
     v["gateway"] = json!(gateway::status());
+    v["phone"] = phone::json();
     Json(v)
 }
 

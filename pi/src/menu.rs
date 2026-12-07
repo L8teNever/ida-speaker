@@ -35,6 +35,12 @@ pub fn sync_ms() -> i32 {
     SYNC.load(Ordering::Relaxed).clamp(SYNC_MIN, SYNC_MAX)
 }
 
+/// Zustand des Handys fürs Neuzeichnen (Sekunden beim Koppeln, damit der Countdown läuft)
+fn phone_key() -> String {
+    let p = crate::phone::state();
+    format!("{:?}{:?}{:?}{}{:?}", p.saved, p.present, p.rssi, p.answers, p.pairing.map(|u| u.saturating_duration_since(Instant::now()).as_secs()))
+}
+
 pub fn bright() -> u32 {
     BRIGHT.load(Ordering::Relaxed).clamp(10, 100)
 }
@@ -211,6 +217,8 @@ pub enum Page {
     Library,
     Percent,
     Sync,
+    /// Handy koppeln und Reichweite
+    Phone,
 }
 
 /// Was main.rs tun soll
@@ -229,6 +237,15 @@ pub enum Action {
     /// Songtext mit Messton und Mikrofon abgleichen
     SyncMeasure,
     SaveSync,
+    /// Station zum Koppeln sichtbar machen
+    PhonePair,
+    PhoneRemove,
+    /// Grenze = wo das Handy gerade ist
+    PhoneHere,
+    /// Grenze verschieben (+ = näher)
+    PhoneStep(i32),
+    /// keine Grenze: so weit Bluetooth reicht
+    PhoneAll,
     /// Liste vom Server holen: playlists, tracks (id), search (q)
     LibRequest { action: String, id: String, q: String },
     /// Lied oder Playlist abspielen (Spotify-URI); das Menü schließt sich
@@ -270,6 +287,13 @@ pub enum Btn {
     SyncStart,
     /// Text früher (+) oder später (−)
     SyncStep(i32),
+    Phone,
+    PhonePair,
+    PhoneRemove,
+    PhoneHere,
+    /// + = Handy muss näher sein
+    PhoneStep(i32),
+    PhoneAll,
     LibItem(usize),
     LibSearch,
     LibPlayAll,
@@ -378,7 +402,7 @@ impl Menu {
 
     /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
     pub fn key(&self) -> String {
-        format!("{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", sync_ms(), flipped(), frame_on(), self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
+        format!("{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", phone_key(), sync_ms(), flipped(), frame_on(), self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
     }
 
     /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
@@ -504,6 +528,30 @@ impl Menu {
                 SYNC.store((sync_ms() - d).clamp(SYNC_MIN, SYNC_MAX), Ordering::Relaxed);
                 self.msg.clear();
                 return Action::SaveSync;
+            }
+            Btn::Phone => {
+                self.page = Page::Phone;
+                self.msg.clear();
+            }
+            Btn::PhonePair => {
+                self.msg = "Station ist jetzt sichtbar …".into();
+                return Action::PhonePair;
+            }
+            Btn::PhoneRemove => {
+                self.msg = "Handy entfernt".into();
+                return Action::PhoneRemove;
+            }
+            Btn::PhoneHere => {
+                self.msg.clear();
+                return Action::PhoneHere;
+            }
+            Btn::PhoneStep(d) => {
+                self.msg.clear();
+                return Action::PhoneStep(d);
+            }
+            Btn::PhoneAll => {
+                self.msg = "Zählt, so weit Bluetooth reicht".into();
+                return Action::PhoneAll;
             }
             Btn::Flip => {
                 FLIP.store(!flipped(), Ordering::Relaxed);
@@ -639,8 +687,9 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((top_btn(w - M - 150.0), Btn::Close));
             let bw = (w * 0.36).min(300.0);
             let bx = w - M - bw;
-            let bh = ((h - TOP - 16.0) / 8.0 - 6.0).min(70.0);
-            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Sync, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
+            let list = [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Sync, Btn::Phone, Btn::Updates, Btn::Reboot];
+            let bh = ((h - TOP - 16.0) / list.len() as f32 - 6.0).min(70.0);
+            for (i, b) in list.into_iter().enumerate() {
                 v.push((Rect { x: bx, y: TOP + 6.0 + i as f32 * (bh + 6.0), w: bw, h: bh }, b));
             }
         }
@@ -732,6 +781,24 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((Rect { x: M, y: TOP + 220.0, w: bw, h: 66.0 }, Btn::SyncStep(-100)));
             v.push((Rect { x: M + bw + 16.0, y: TOP + 220.0, w: bw, h: 66.0 }, Btn::SyncStep(100)));
         }
+        Page::Phone => {
+            v.push((top_btn(M), Btn::Back));
+            let p = crate::phone::state();
+            let pairing = p.pairing.is_some();
+            if p.saved.is_some() && !pairing {
+                let bw = (w - 2.0 * M - 3.0 * 12.0) / 4.0;
+                for (k, b) in [Btn::PhoneStep(crate::phone::STEP), Btn::PhoneHere, Btn::PhoneStep(-crate::phone::STEP), Btn::PhoneAll].into_iter().enumerate() {
+                    v.push((Rect { x: M + k as f32 * (bw + 12.0), y: TOP + 170.0, w: bw, h: 66.0 }, b));
+                }
+            }
+            if !pairing {
+                let bw = (w - 2.0 * M - 16.0) / 2.0;
+                v.push((Rect { x: M, y: TOP + 260.0, w: bw, h: 66.0 }, Btn::PhonePair));
+                if p.saved.is_some() {
+                    v.push((Rect { x: M + bw + 16.0, y: TOP + 260.0, w: bw, h: 66.0 }, Btn::PhoneRemove));
+                }
+            }
+        }
         Page::Update => {
             v.push((top_btn(M), Btn::Back));
             let bw = w - 2.0 * M;
@@ -753,6 +820,12 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Sync => "Songtext-Sync".into(),
         Btn::SyncStart => "Abgleichen (Messton + Mikrofon)".into(),
         Btn::SyncStep(d) => if d > 0 { "Text früher".into() } else { "Text später".into() },
+        Btn::Phone => "Handy in der Nähe".into(),
+        Btn::PhonePair => if crate::phone::state().saved.is_some() { "Neu koppeln".into() } else { "Handy koppeln".into() },
+        Btn::PhoneRemove => "Handy entfernen".into(),
+        Btn::PhoneHere => "Grenze hier".into(),
+        Btn::PhoneStep(d) => if d > 0 { "Näher".into() } else { "Weiter".into() },
+        Btn::PhoneAll => "Überall".into(),
         Btn::Flip => if flipped() { "Gedreht: 180°".into() } else { "Display drehen".into() },
         Btn::Frame => if frame_on() { "Fotorahmen: An".into() } else { "Fotorahmen: Aus".into() },
         Btn::LibSearch => "Suche".into(),
@@ -897,6 +970,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         Page::Update => "Updates".into(),
         Page::Brightness => "Helligkeit".into(),
         Page::Sync => "Songtext-Sync".into(),
+        Page::Phone => "Handy in der Nähe".into(),
         Page::Library => match &m.lib.view {
             LibView::Playlists => "Playlists".into(),
             LibView::Tracks(p) => p.name.clone(),
@@ -954,6 +1028,42 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         Page::Sync => {
             r.text("Spielt drei Töne und misst, wann sie zu hören sind.", 20.0, M, TOP + 30.0, GRAY, 0, w - 2.0 * M);
             r.text(&format!("Verzögerung: {} ms", sync_ms()), 30.0, w / 2.0, TOP + 190.0, 0xffffff, 1, w);
+        }
+        Page::Phone => {
+            let p = crate::phone::state();
+            let now = Instant::now();
+            let mut y = TOP + 34.0;
+            let mut line = |t: &str, size: f32, c: u32| {
+                r.text(t, size, M, y, c, 0, w - 2.0 * M);
+                y += size + 14.0;
+            };
+            if let Some(until) = p.pairing {
+                line(&format!("Station ist sichtbar (noch {} s)", until.saturating_duration_since(now).as_secs()), 26.0, 0xffffff);
+                line("Am Handy: Einstellungen > Bluetooth > Neues Gerät koppeln", 20.0, GRAY);
+                line("dann „IDA Station“ antippen und bestätigen", 20.0, GRAY);
+            } else if let Some(s) = &p.saved {
+                let (state, c) = match p.present {
+                    Some(true) => ("ist da", 0x7bd88f),
+                    Some(false) => ("ist weg", 0xffd166),
+                    None => ("wird geprüft …", GRAY),
+                };
+                line(&format!("{} {state}", s.name), 28.0, c);
+                let sig = match (p.answers, p.rssi) {
+                    (true, Some(r)) => format!("Signal jetzt: {r}"),
+                    (true, None) => "antwortet (ohne Signalwert)".into(),
+                    (false, _) => "antwortet gerade nicht".into(),
+                };
+                let lim = match s.limit {
+                    Some(l) => format!("Grenze: {l} (stärker = näher)"),
+                    None => "Grenze: keine, so weit Bluetooth reicht".into(),
+                };
+                line(&format!("{sig} · {lim}"), 20.0, 0xffffff);
+                line("Stell dich an den Rand, bis wohin es zählen soll, und tippe „Grenze hier“.", 18.0, GRAY);
+            } else {
+                line("Noch kein Handy gekoppelt", 28.0, 0xffffff);
+                line("Einmal koppeln, dann weiß die Station, ob dein Handy in der Nähe ist –", 20.0, GRAY);
+                line("auch wenn es seine Bluetooth-Adresse wechselt.", 20.0, GRAY);
+            }
         }
         Page::Update => {
             let ver = info.lines.iter().find(|(k, _)| k == "Station").map(|(_, v)| v.as_str()).unwrap_or("");
@@ -1227,6 +1337,26 @@ mod tests {
     }
 
     #[test]
+    fn handy_seite() {
+        let mut m = Menu::new(Instant::now());
+        assert_eq!(press(&mut m, Btn::Phone), Action::None);
+        assert_eq!(m.page, Page::Phone);
+        // ohne gekoppeltes Handy nur Koppeln (der Zustand ist global, darum nur lesen, was gerade gilt)
+        if crate::phone::state().saved.is_none() && crate::phone::state().pairing.is_none() {
+            let ids: Vec<Btn> = buttons(&m, 800, 480).into_iter().map(|(_, b)| b).collect();
+            assert!(ids.contains(&Btn::PhonePair));
+            assert!(!ids.contains(&Btn::PhoneHere));
+            assert_eq!(press(&mut m, Btn::PhonePair), Action::PhonePair);
+        }
+        press(&mut m, Btn::Back);
+        assert_eq!(m.page, Page::Main);
+        // neun Knöpfe passen untereinander aufs Display
+        let main = buttons(&m, 800, 480);
+        assert_eq!(main.len(), 10);
+        assert!(main.iter().all(|(r, _)| r.y + r.h <= 480.0));
+    }
+
+    #[test]
     fn zeichnet() {
         let mut r = Renderer::new(800, 480);
         let mut m = Menu::new(Instant::now());
@@ -1278,7 +1408,30 @@ mod bilder {
         pages.push(("sym", m.clone()));
         m.symbols = false; m.page = Page::Update; m.msg = "Flashe fw-v0.6.0 …".into();
         pages.push(("update", m.clone()));
-        for (name, m) in pages {
+        m.msg.clear();
+        m.page = Page::Phone;
+        let mut shots: Vec<(String, Menu)> = pages.into_iter().map(|(n, m)| (n.to_string(), m)).collect();
+        let phone_pages = [("handy-leer", None, None), ("handy-koppeln", None, Some(Instant::now() + Duration::from_secs(97))), ("handy-da", Some(true), None), ("handy-weg", Some(false), None)];
+        for (name, present, pairing) in phone_pages {
+            {
+                let mut st = crate::phone::STATE.lock().unwrap();
+                *st = crate::phone::Status::default();
+                st.pairing = pairing;
+                if present.is_some() {
+                    st.saved = Some(crate::phone::Saved { mac: "AA:BB:CC:DD:EE:FF".into(), name: "Nothing Phone (3a)".into(), limit: Some(-6) });
+                    st.present = present;
+                    st.answers = present == Some(true);
+                    st.rssi = Some(-3);
+                }
+            }
+            let mut r = Renderer::new(800, 480);
+            draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &job, ssid: "" });
+            let mut out = format!("P6 800 480 255\n").into_bytes();
+            for p in &r.buf { out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        }
+        *crate::phone::STATE.lock().unwrap() = crate::phone::Status::default();
+        for (name, m) in shots.drain(..) {
             let mut r = Renderer::new(800, 480);
             draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &job, ssid: "FRITZ!Box WLAN 7170" });
             let mut out = format!("P6 800 480 255\n").into_bytes();
