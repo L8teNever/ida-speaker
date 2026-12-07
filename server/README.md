@@ -16,5 +16,7 @@ docker compose up -d        # Port 8080: /board für die Boards, /api/… für I
 
 Protokoll und Plan: [`../docs/ESP32-BOARD.md`](../docs/ESP32-BOARD.md). Tests: `cargo test` (simuliertes Board gegen gespieltes IDA).
 Firmware für die Boards: [`../firmware/`](../firmware/README.md).
+Routinen (Handy kommt/geht an einer IDA Station → Geräte, Musik, Display): [`src/routines.rs`](src/routines.rs), gespeichert in
+`routines.json` im Datenordner, eingestellt in IDA unter Einstellungen → Lautsprecher → Routinen.
 Spotify: Jeder Raum ist ein Gerät in der Spotify-App. Das übernimmt der zweite Container ([`../spotify/`](../spotify/player.sh)),
 angemeldet wird in IDA. Port 8090 ist nur für ihn und darf nie veröffentlicht werden. Details: `docs/ESP32-BOARD.md`.

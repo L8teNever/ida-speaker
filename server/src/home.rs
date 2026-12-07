@@ -89,6 +89,11 @@ fn service(action: &str, id: &str, value: Option<i64>) -> Option<(String, Value)
     let domain = domain_of(id)?;
     match action {
         "toggle" => Some((format!("{domain}/toggle"), json!({"entity_id": id}))),
+        // Routinen: fest an oder aus (Rollladen: auf oder zu)
+        "on" if domain == "cover" => Some(("cover/open_cover".into(), json!({"entity_id": id}))),
+        "off" if domain == "cover" => Some(("cover/close_cover".into(), json!({"entity_id": id}))),
+        "on" => Some((format!("{domain}/turn_on"), json!({"entity_id": id}))),
+        "off" => Some((format!("{domain}/turn_off"), json!({"entity_id": id}))),
         "position" if domain == "cover" => Some((
             "cover/set_cover_position".into(),
             json!({"entity_id": id, "position": value?.clamp(0, 100)}),
@@ -127,6 +132,25 @@ fn devices(states: &Value) -> Vec<Value> {
     out.into_iter().take(MAX_DEVICES).map(|x| x.1).collect()
 }
 
+/// Ein Gerät schalten (`toggle`, `on`, `off`, `position`), nur aus der festen Liste oben.
+pub async fn switch(action: &str, id: &str, value: Option<i64>) -> Result<(), String> {
+    let (Some(url), Some(token)) = (env("HA_URL"), env("HA_TOKEN")) else {
+        return Err("Home Assistant ist am Server nicht eingerichtet".into());
+    };
+    let Some((path, data)) = service(action, id, value) else {
+        return Err("das darf die Station nicht schalten".into());
+    };
+    client()
+        .post(format!("{}/api/services/{path}", url.trim_end_matches('/')))
+        .bearer_auth(&token)
+        .json(&data)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map(|_| ())
+        .map_err(|e| format!("Home Assistant: {}", e.without_url()))
+}
+
 /// Antwort auf `home`: erst schalten (`toggle`, `position`), dann immer die aktuelle Geräteliste.
 pub async fn home(action: &str, id: &str, value: Option<i64>) -> Value {
     let fail = |e: String| json!({"type": "home", "devices": [], "error": e});
@@ -136,18 +160,8 @@ pub async fn home(action: &str, id: &str, value: Option<i64>) -> Value {
     let url = url.trim_end_matches('/');
     let c = client();
     if action != "list" {
-        let Some((path, data)) = service(action, id, value) else {
-            return fail("das darf die Station nicht schalten".into());
-        };
-        let res = c
-            .post(format!("{url}/api/services/{path}"))
-            .bearer_auth(&token)
-            .json(&data)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status());
-        if let Err(e) = res {
-            return fail(format!("Home Assistant: {}", e.without_url()));
+        if let Err(e) = switch(action, id, value).await {
+            return fail(e);
         }
         // kurz warten, damit der neue Zustand schon gemeldet ist
         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -268,6 +282,15 @@ mod tests {
         );
         assert!(service("toggle", "light.a/../../x", None).is_none());
         assert!(service("restart", "light.bett", None).is_none());
+        assert_eq!(
+            service("on", "switch.pc", None).unwrap().0,
+            "switch/turn_on"
+        );
+        assert_eq!(
+            service("off", "cover.fenster", None).unwrap().0,
+            "cover/close_cover"
+        );
+        assert!(service("on", "lock.haustuer", None).is_none());
     }
 
     #[test]

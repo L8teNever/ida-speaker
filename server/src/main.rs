@@ -12,6 +12,7 @@ mod mixer;
 mod night;
 mod photos;
 mod room;
+mod routines;
 mod spotify;
 mod timers;
 mod tones;

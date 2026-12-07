@@ -2,6 +2,11 @@
 //! und liest dabei die Signalstärke (`hcitool rssi`, nur solange die Verbindung steht).
 //! Die wechselnden Bluetooth-Adressen des Handys stören nicht: Gekoppelt kennt der Pi seine feste Adresse.
 //! Die Reichweite stellt man im Menü ein („Grenze hier“, näher/weiter); ohne Grenze zählt nur, ob es antwortet.
+//! Jede Änderung (und nach jedem Verbinden der aktuelle Stand) geht an den Server: Dort laufen die Routinen
+//! („wenn ich gehe: Display aus“), eingestellt in IDA unter Einstellungen → Lautsprecher → Routinen.
+//!
+//! Akku am Handy: Nur solange es da ist, wird es angepingt, und das nur alle 45 s. Bleibt eine Antwort aus,
+//! wird nach 8 s nachgefragt (damit „weg“ schnell erkannt wird). Ein Handy, das weg ist, merkt vom Anklopfen nichts.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,6 +53,30 @@ pub struct Status {
 }
 
 pub static STATE: Mutex<Status> = Mutex::new(Status { saved: None, present: None, rssi: None, answers: false, last_seen: None, pairing: None });
+
+type ChangeFn = Box<dyn Fn(Option<bool>, &str) + Send + Sync>;
+static ON_CHANGE: std::sync::OnceLock<ChangeFn> = std::sync::OnceLock::new();
+
+/// Empfänger für „da/weg/unbekannt“ (Name des Handys): meldet es an den Server
+pub fn on_change(f: impl Fn(Option<bool>, &str) + Send + Sync + 'static) {
+    let _ = ON_CHANGE.set(Box::new(f));
+}
+
+fn changed(present: Option<bool>, name: &str) {
+    if let Some(f) = ON_CHANGE.get() {
+        f(present, name);
+    }
+}
+
+/// Aktuellen Stand noch einmal melden (nach dem Verbinden mit dem Server). Noch nicht geprüft: nichts.
+pub fn report() {
+    let s = state();
+    match s.saved {
+        Some(p) if s.present.is_some() => changed(s.present, &p.name),
+        Some(_) => {}
+        None => changed(None, ""),
+    }
+}
 
 pub fn state() -> Status {
     STATE.lock().unwrap().clone()
@@ -140,6 +169,16 @@ pub fn decide(was: Option<bool>, near: bool, misses: &mut u32) -> bool {
     }
     *misses += 1;
     was == Some(true) && *misses < MISSES_AWAY
+}
+
+/// Wann wieder anklopfen? Da: selten (Akku am Handy), nach einem Aussetzer schnell nachfragen; weg: alle 12 s
+/// (kostet das Handy nichts, es ist ja nicht da).
+pub fn next_probe(present: bool, misses: u32) -> Duration {
+    Duration::from_secs(match (present, misses) {
+        (true, 0) => 45,
+        (true, _) => 8,
+        (false, _) => 12,
+    })
 }
 
 // ---- Bluetooth ----
@@ -244,7 +283,8 @@ pub async fn run() {
             }
             let limit = st.saved.as_ref().and_then(|x| x.limit);
             let present = decide(st.present, near(answers, rssi, limit), &mut misses);
-            if st.present != Some(present) {
+            let flipped = st.present != Some(present);
+            if flipped {
                 tracing::info!("Handy „{}“ ist {}", p.name, if present { "da" } else { "weg" });
             }
             st.present = Some(present);
@@ -253,9 +293,13 @@ pub async fn run() {
                 st.last_seen = Some(Instant::now());
                 st.rssi = rssi.or(st.rssi);
             }
-            present
+            (present, flipped)
         };
-        tokio::time::sleep(Duration::from_secs(if now_present { 25 } else { 10 })).await;
+        let (now_present, flipped) = now_present;
+        if flipped {
+            changed(Some(now_present), &p.name);
+        }
+        tokio::time::sleep(next_probe(now_present, misses)).await;
     }
 }
 
@@ -383,6 +427,7 @@ pub async fn remove() {
         s.last_seen = None;
     }
     save(&None);
+    changed(None, "");
 }
 
 #[cfg(test)]
@@ -409,6 +454,13 @@ mod tests {
         assert!(decide(Some(false), true, &mut misses), "wieder da: sofort");
         assert_eq!(misses, 0);
         assert!(!decide(None, false, &mut misses), "unbekannt und keine Antwort: weg");
+    }
+
+    #[test]
+    fn akku_schonend_anklopfen() {
+        assert_eq!(next_probe(true, 0), Duration::from_secs(45), "da: selten");
+        assert_eq!(next_probe(true, 1), Duration::from_secs(8), "Aussetzer: schnell nachfragen");
+        assert_eq!(next_probe(false, 3), Duration::from_secs(12));
     }
 
     #[test]

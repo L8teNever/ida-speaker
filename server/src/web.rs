@@ -39,6 +39,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/rooms/{id}/mute", post(mute))
         .route("/api/rooms/{id}/timers/{tid}", delete(delete_timer))
         .route("/api/rooms/{id}/music", post(music))
+        .route("/api/routines", get(get_routines).put(put_routines))
+        .route("/api/routines/{id}/run", post(run_routine))
+        .route("/api/home", get(home_devices))
         .with_state(hub)
 }
 
@@ -48,6 +51,7 @@ fn err(status: StatusCode, msg: &str) -> Response {
 
 fn room_json(r: &Room) -> Value {
     let cfg = r.cfg();
+    let phone = r.phone.lock().unwrap().clone();
     let i = r.info.lock().unwrap();
     json!({
         "id": cfg.id,
@@ -68,6 +72,8 @@ fn room_json(r: &Room) -> Value {
         "stats": i.stats,
         "firmware": i.firmware,
         "spotify": r.spotify.lock().unwrap().clone(),
+        "phone": json!({ "present": phone.present, "name": phone.name, "since": phone.since }),
+        "screen": r.has_screen.load(Ordering::Relaxed),
         "texts": i.texts.iter().map(|(w, t)| json!({ "who": w, "text": t })).collect::<Vec<_>>(),
         "logs": i.logs.iter().rev().take(40).collect::<Vec<_>>(),
         "timers": r.timer_list().iter().map(|t| json!({ "id": t.id, "label": t.label, "due": t.due, "alarm": t.alarm })).collect::<Vec<_>>(),
@@ -332,4 +338,69 @@ async fn music(State(hub): Hubs, Path(id): Path<String>, Json(i): Json<MusicIn>)
             "Spotify ist in diesem Raum nicht verbunden",
         )
     }
+}
+
+// ---- Routinen (Handy kommt/geht), siehe routines.rs ----
+
+async fn get_routines(State(hub): Hubs) -> Json<Value> {
+    let list = hub.routines.lock().unwrap().clone();
+    Json(json!({ "routines": list }))
+}
+
+#[derive(Deserialize)]
+struct RoutinesIn {
+    routines: Vec<crate::routines::Routine>,
+}
+
+async fn put_routines(State(hub): Hubs, Json(i): Json<RoutinesIn>) -> Response {
+    let mut list = i.routines;
+    crate::routines::clean_all(&mut list);
+    if let Err(e) = crate::routines::save(&hub.dir, &list) {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Nicht gespeichert: {e}"),
+        );
+    }
+    *hub.routines.lock().unwrap() = list.clone();
+    Json(json!({ "routines": list })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RunIn {
+    /// Station, die als „hier“ gilt (leer = die erste)
+    room: String,
+}
+
+/// Zum Ausprobieren: Aktionen jetzt ausführen, ohne auf das Handy zu warten
+async fn run_routine(
+    State(hub): Hubs,
+    Path(id): Path<String>,
+    body: Option<Json<RunIn>>,
+) -> Response {
+    let Some(r) = hub
+        .routines
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.id == id)
+        .cloned()
+    else {
+        return err(
+            StatusCode::NOT_FOUND,
+            "Routine nicht gefunden (erst speichern)",
+        );
+    };
+    let want = body.map(|b| b.0.room).unwrap_or_default();
+    let room = hub.room(&want).or_else(|| hub.rooms().into_iter().next());
+    let Some(room) = room else {
+        return err(StatusCode::NOT_FOUND, "Kein Lautsprecher da");
+    };
+    crate::routines::run(&hub, &room, &r).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// Geräte aus Home Assistant für die Auswahl in den Routinen (dieselbe Liste wie am Display)
+async fn home_devices() -> Json<Value> {
+    Json(crate::home::home("list", "", None).await)
 }

@@ -5,6 +5,7 @@
 //!   `token` muss stimmen, wenn der Server mit `BOARD_TOKEN` läuft (für den Betrieb übers Internet).
 //! - `{"type":"wake"}` – Wake-Word erkannt, danach Mikrofon-Audio schicken
 //! - `{"type":"button","action":"mute"|"unmute"|"stop"|"stopword"|"volume_up"|"volume_down"}` (stopword = „Stella stopp“, hält auch Spotify an)
+//! - `{"type":"presence","present":true,"name":"Pixel"}` – nur Station: Handy da/weg (Routinen, siehe `routines.rs`)
 //! - `{"type":"stats","format":"RMNM","rms":[…],"peak":[…],"out_rms":…,"wakes":…}` – Pegel alle 5 s (Fehlersuche)
 //!
 //! Vom Board (Binär): Mikrofon-PCM, 16 kHz, mono, 16 Bit, little endian, am besten 20-ms-Blöcke.
@@ -16,6 +17,7 @@
 //! - `{"type":"speech","on":true|false}` – ab dem Wake-Word: gerade spricht jemand (Pegel deutlich über dem Grundrauschen).
 //!   Das Board zeigt das am Ring, damit man sieht, was der Server als Sprechen erkennt.
 //! - `{"type":"stop"}` – Wiedergabepuffer sofort leeren
+//! - `{"type":"screen","on":false}` – nur Station: Display aus (bis Antippen) oder wieder an (Routinen)
 //! - `{"type":"volume","value":70}`
 //! - `{"type":"wake","level":0..10}` (Wake-Word-Empfindlichkeit, 0 = Standard; auch in `welcome` als `wake_level`)
 //! - `{"type":"led","level":10}` (Helligkeit des LED-Rings in Prozent; nachts gedimmt, siehe `night.rs`; auch in `welcome` als `led_level`)
@@ -77,6 +79,11 @@ struct FromBoard {
     to: String,
     #[serde(default)]
     value: Option<i64>,
+    // "presence": Handy an der Station da oder weg, Name des Handys
+    #[serde(default)]
+    present: Option<bool>,
+    #[serde(default)]
+    name: String,
 }
 
 async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
@@ -132,6 +139,9 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
         }
     }
     room.detach(serial);
+    if !room.connected() {
+        crate::routines::forget(&room);
+    }
     room.log("Board getrennt");
 }
 
@@ -271,6 +281,13 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
                 let reply = crate::spotify::library(&hub, &room, &m.action, &m.id, &m.q).await;
                 room.send_json(reply);
             });
+        }
+        // Station: Handy da oder weg (löst Routinen aus)
+        "presence" => {
+            match m.present {
+                Some(present) => crate::routines::on_presence(hub, room, present, &m.name),
+                None => crate::routines::forget(room), // Handy an der Station entfernt
+            }
         }
         // Fotorahmen der Station: Liste der Fotos oder eines davon
         "photo" => {

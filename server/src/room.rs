@@ -105,6 +105,16 @@ pub struct Info {
     pub firmware: String,
 }
 
+/// Handy an der Station (gemeldet von der IDA Station mit gekoppeltem Handy)
+#[derive(Default, Clone)]
+pub struct Phone {
+    /// None = unbekannt (keine Station, kein Handy gekoppelt oder getrennt)
+    pub present: Option<bool>,
+    pub name: String,
+    /// seit wann so (Unix-Zeit)
+    pub since: u64,
+}
+
 pub struct Room {
     pub cfg: Mutex<RoomCfg>,
     link: Mutex<Option<Link>>,
@@ -136,6 +146,8 @@ pub struct Room {
     pub spotify_tx: Mutex<Option<mpsc::UnboundedSender<crate::spotify::Ctrl>>>,
     /// Am Board hängt eine IDA Station mit Display (aus dem hello): bekommt `media` und `display`.
     pub has_screen: AtomicBool,
+    /// Ist das Handy hier? (für Routinen)
+    pub phone: Mutex<Phone>,
 }
 
 pub struct Hub {
@@ -148,6 +160,9 @@ pub struct Hub {
     pub board_token: Mutex<String>,
     /// Ist Spotify in IDA angemeldet? (letzte Auskunft pro Raum)
     pub spotify: crate::spotify::Logins,
+    /// Routinen (Handy kommt/geht) und wann jede zuletzt lief
+    pub routines: Mutex<Vec<crate::routines::Routine>>,
+    pub routine_last: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 pub fn now_s() -> u64 {
@@ -174,6 +189,8 @@ impl Hub {
     pub fn load(dir: PathBuf) -> Arc<Self> {
         let hub = Arc::new(Self {
             settings: Mutex::new(Settings::load(&dir)),
+            routines: Mutex::new(crate::routines::load(&dir)),
+            routine_last: Mutex::new(Default::default()),
             spotify: Default::default(),
             dir,
             rooms: Mutex::new(BTreeMap::new()),
@@ -230,6 +247,7 @@ impl Hub {
             spotify: Mutex::new(Default::default()),
             spotify_tx: Mutex::new(None),
             has_screen: AtomicBool::new(false),
+            phone: Mutex::new(Phone::default()),
         });
         self.rooms.lock().unwrap().insert(cfg.id, room.clone());
         tokio::spawn(crate::call::run(self.clone(), room.clone(), cmd_rx));

@@ -83,6 +83,8 @@ struct Inner {
     touch_until: Option<Instant>,
     /// Display an bis (von IDA: „zeig das bis …“), Unix-Zeit in Sekunden
     ai_until: Option<u64>,
+    /// Display aus (Routine „Display aus“), bis jemand antippt, das Handy kommt oder IDA etwas zeigt
+    screen_off: bool,
     /// IDA will eine bestimmte Seite zeigen (`display.page`), wartet auf das nächste Bild
     page_req: Option<String>,
     /// Einstellungsmenü am Display (offen = Some)
@@ -167,8 +169,9 @@ fn unix_now() -> u64 {
 }
 
 /// Soll das Display gerade leuchten? Tagsüber immer; nachts nur nach Antippen, auf Wunsch von IDA oder wenn es klingelt.
-fn screen_on(night: bool, ringing: bool, touch_until: Option<Instant>, ai_until: Option<u64>, now: Instant, unix: u64) -> bool {
-    !night || ringing || touch_until.is_some_and(|t| t > now) || ai_until.is_some_and(|t| t > unix)
+/// `off` (Routine „Display aus“): dunkel, außer es klingelt oder jemand hat danach angetippt.
+fn screen_on(night: bool, ringing: bool, off: bool, touch_until: Option<Instant>, ai_until: Option<u64>, now: Instant, unix: u64) -> bool {
+    ringing || touch_until.is_some_and(|t| t > now) || (!off && (!night || ai_until.is_some_and(|t| t > unix)))
 }
 
 /// Spotify-Screen zeigen? Solange es läuft, und pausiert noch ein paar Minuten.
@@ -223,8 +226,25 @@ fn on_station_msg(app: &App, v: &Value) {
             let ago = Duration::from_millis(v["ago_ms"].as_u64().unwrap_or(0).min(1000));
             app.lock().unwrap().sync_heard = now.checked_sub(ago);
         }
+        // Routine: Display aus (bis Antippen) oder wieder an
+        Some("screen") => {
+            let mut a = app.lock().unwrap();
+            if v["on"].as_bool() == Some(true) {
+                a.screen_off = false;
+                a.touch_until = Some(now + TOUCH_ON); // nachts auch wecken
+                tracing::info!("Display an (Routine)");
+            } else {
+                a.screen_off = true;
+                a.touch_until = None;
+                a.ai_until = None;
+                tracing::info!("Display aus (Routine)");
+            }
+        }
         // Lautstärke: `volume` zeigt die Anzeige oben, `welcome` (beim Verbinden) merkt sich nur den Wert
         Some(t @ ("volume" | "welcome")) => {
+            if t == "welcome" {
+                phone::report(); // Server kennt nach dem Verbinden den Stand noch nicht
+            }
             let val = if t == "volume" { v["value"].as_u64() } else { v["volume"].as_u64() };
             if let Some(val) = val {
                 let mut a = app.lock().unwrap();
@@ -263,11 +283,13 @@ fn on_station_msg(app: &App, v: &Value) {
             if let Some(page) = v["page"].as_str().filter(|p| !p.is_empty()) {
                 // Seite zeigen (und nachts das Display kurz wecken); „wieder normal“ gibt es hier nicht
                 a.page_req = Some(page.to_string());
+                a.screen_off = false;
                 a.card.dismiss(); // sonst verdeckt die Antwort-Karte die Seite
                 a.touch_until = Some(now + Duration::from_secs(120));
                 tracing::info!("Display: Seite {page} (IDA)");
             } else if until > unix_now() {
                 a.ai_until = Some(until);
+                a.screen_off = false;
                 tracing::info!("Display: an bis {until} (IDA)");
             } else {
                 // wieder normal: nachts aus, Antippen gilt nicht mehr
@@ -378,6 +400,7 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     if night {
         a.touch_until = Some(now + TOUCH_ON);
     }
+    a.screen_off = false; // „Display aus“ gilt bis zum nächsten Antippen
     if !was_on {
         return menu::Action::None;
     }
@@ -868,6 +891,16 @@ async fn main() {
     }
     spawn_display(app.clone(), tokio::runtime::Handle::current());
     tokio::spawn(hint_loop(app.clone()));
+    {
+        // Handy da/weg an den Server (Routinen); kommt es, geht ein „Display aus“ von vorher wieder weg
+        let a = app.clone();
+        phone::on_change(move |present, name| {
+            if present == Some(true) {
+                a.lock().unwrap().screen_off = false;
+            }
+            usb::send_up(&json!({"type": "presence", "present": present, "name": name}));
+        });
+    }
     tokio::spawn(phone::run());
     {
         let (a1, a2) = (app.clone(), app.clone());
@@ -1021,7 +1054,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 }
                 let cur = shown(&a, now);
                 let ringing = cur.as_ref().is_some_and(|c| c.mode == "ringing");
-                let on = screen_on(night, ringing, a.touch_until, a.ai_until, now, unix_now());
+                let on = screen_on(night, ringing, a.screen_off, a.touch_until, a.ai_until, now, unix_now());
                 (cur, a.hint.clone(), a.media.clone().filter(|m| media_shown(m, now)), a.cover.clone(), a.lyrics.clone(), on)
             };
             let timer = timer_left(cur.as_ref(), now);
@@ -1513,13 +1546,17 @@ mod tests {
         assert!(!is_night(7) && !is_night(12) && !is_night(21));
         let now = Instant::now();
         let unix = 1_000_000;
-        assert!(screen_on(false, false, None, None, now, unix), "tagsüber an");
-        assert!(!screen_on(true, false, None, None, now, unix), "nachts aus");
-        assert!(screen_on(true, true, None, None, now, unix), "nachts an, wenn es klingelt");
-        assert!(screen_on(true, false, Some(now + TOUCH_ON), None, now, unix), "nach Antippen an");
-        assert!(!screen_on(true, false, Some(now), None, now + Duration::from_secs(1), unix), "5 Minuten vorbei");
-        assert!(screen_on(true, false, None, Some(unix + 60), now, unix), "IDA: an bis …");
-        assert!(!screen_on(true, false, None, Some(unix - 1), now, unix), "IDA-Zeit abgelaufen");
+        assert!(screen_on(false, false, false, None, None, now, unix), "tagsüber an");
+        assert!(!screen_on(true, false, false, None, None, now, unix), "nachts aus");
+        assert!(screen_on(true, true, false, None, None, now, unix), "nachts an, wenn es klingelt");
+        assert!(screen_on(true, false, false, Some(now + TOUCH_ON), None, now, unix), "nach Antippen an");
+        assert!(!screen_on(true, false, false, Some(now), None, now + Duration::from_secs(1), unix), "5 Minuten vorbei");
+        assert!(screen_on(true, false, false, None, Some(unix + 60), now, unix), "IDA: an bis …");
+        assert!(!screen_on(true, false, false, None, Some(unix - 1), now, unix), "IDA-Zeit abgelaufen");
+        assert!(!screen_on(false, false, true, None, None, now, unix), "Routine: Display aus, auch tagsüber");
+        assert!(!screen_on(false, false, true, None, Some(unix + 60), now, unix), "aus bleibt aus");
+        assert!(screen_on(false, true, true, None, None, now, unix), "aber an, wenn es klingelt");
+        assert!(screen_on(false, false, true, Some(now + TOUCH_ON), None, now, unix), "und nach Antippen");
     }
 
     #[test]
@@ -1573,6 +1610,14 @@ mod tests {
         a = app.lock().unwrap();
         assert_eq!(a.page_req.as_deref(), Some("timer"));
         assert!(a.touch_until.is_some(), "weckt das Display");
+        drop(a);
+        // Routine: Display aus, dann wieder an
+        on_station_msg(&app, &json!({"type": "screen", "on": false}));
+        a = app.lock().unwrap();
+        assert!(a.screen_off && a.touch_until.is_none());
+        drop(a);
+        on_station_msg(&app, &json!({"type": "screen", "on": true}));
+        assert!(!app.lock().unwrap().screen_off);
     }
 
     #[test]
