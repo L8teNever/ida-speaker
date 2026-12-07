@@ -41,6 +41,21 @@ pub enum Gesture {
     Hold(Tap),
 }
 
+impl Gesture {
+    /// Dieselbe Geste auf einem um 180 Grad gedrehten Display: Stellen gespiegelt, Richtungen umgekehrt
+    pub fn rotated(self, w: usize, h: usize) -> Gesture {
+        let t = |p: Tap| Tap { x: w as f32 - 1.0 - p.x, y: h as f32 - 1.0 - p.y };
+        match self {
+            Gesture::Tap(p) => Gesture::Tap(t(p)),
+            Gesture::Hold(p) => Gesture::Hold(t(p)),
+            Gesture::Drag { dx } => Gesture::Drag { dx: -dx },
+            Gesture::Release { dx, vx, at } => Gesture::Release { dx: -dx, vx: -vx, at: t(at) },
+            Gesture::Scroll { dy } => Gesture::Scroll { dy: -dy },
+            Gesture::ScrollEnd { dy, at } => Gesture::ScrollEnd { dy: -dy, at: t(at) },
+        }
+    }
+}
+
 /// Ab so langem Liegen ist es langes Drücken
 pub const HOLD: Duration = Duration::from_millis(600);
 
@@ -224,6 +239,18 @@ mod tests {
         assert_eq!(scale(0, (0, 799), 800), 0.0);
         assert!((scale(400, (0, 800), 800) - 400.0).abs() < 0.01);
         assert_eq!(scale(5000, (0, 4095), 480), 479.0);
+    }
+
+    #[test]
+    fn gedreht() {
+        let at = Tap { x: 0.0, y: 479.0 };
+        let there = Tap { x: 799.0, y: 0.0 };
+        assert_eq!(Gesture::Tap(at).rotated(800, 480), Gesture::Tap(there));
+        assert_eq!(Gesture::Hold(at).rotated(800, 480), Gesture::Hold(there));
+        assert_eq!(Gesture::Drag { dx: 40.0 }.rotated(800, 480), Gesture::Drag { dx: -40.0 });
+        assert_eq!(Gesture::Release { dx: 40.0, vx: 1.0, at }.rotated(800, 480), Gesture::Release { dx: -40.0, vx: -1.0, at: there });
+        assert_eq!(Gesture::Scroll { dy: -90.0 }.rotated(800, 480), Gesture::Scroll { dy: 90.0 });
+        assert_eq!(Gesture::ScrollEnd { dy: -90.0, at }.rotated(800, 480), Gesture::ScrollEnd { dy: 90.0, at: there });
     }
 
     #[test]

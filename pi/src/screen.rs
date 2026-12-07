@@ -1217,6 +1217,8 @@ pub struct Fb {
     rl: u32,
     gl: u32,
     bl: u32,
+    /// um 180 Grad gedreht ausgeben (Display steht auf dem Kopf)
+    pub flip: bool,
     _file: std::fs::File,
 }
 
@@ -1244,6 +1246,7 @@ impl Fb {
             rl: var.red.length,
             gl: var.green.length,
             bl: var.blue.length,
+            flip: false,
             _file: file,
         })
     }
@@ -1261,9 +1264,11 @@ impl Fb {
         let (ow, oh) = (w.min(self.w), h.min(self.h));
         let (bytes, stride) = (self.bpp / 8, self.stride);
         for y in 0..oh {
-            let row = &mut self.map[y * stride..y * stride + ow * bytes];
+            let ty = if self.flip { oh - 1 - y } else { y };
+            let row = &mut self.map[ty * stride..ty * stride + ow * bytes];
             for x in 0..ow {
                 let p = buf[y * w + x];
+                let x = if self.flip { ow - 1 - x } else { x };
                 let (r, g, b) = ((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
                 let v = (r >> (8 - self.rl.min(8))) << self.ro | (g >> (8 - self.gl.min(8))) << self.go | (b >> (8 - self.bl.min(8))) << self.bo;
                 match bytes {
@@ -1472,6 +1477,19 @@ mod tests {
                 assert_eq!(out.buf[y * w + x - w / 2], clock.buf[y * w + x]);
             }
         }
+    }
+
+    #[test]
+    fn gedreht_ausgeben() {
+        let map = memmap2::MmapMut::map_anon(3 * 2 * 4).unwrap();
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let mut fb = Fb { map, w: 3, h: 2, stride: 12, bpp: 32, ro: 16, go: 8, bo: 0, rl: 8, gl: 8, bl: 8, flip: false, _file: file };
+        let px = |fb: &Fb| fb.map.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
+        fb.blit(&[1, 2, 3, 4, 5, 6], 3, 2);
+        assert_eq!(px(&fb), [1, 2, 3, 4, 5, 6]);
+        fb.flip = true;
+        fb.blit(&[1, 2, 3, 4, 5, 6], 3, 2);
+        assert_eq!(px(&fb), [6, 5, 4, 3, 2, 1], "180 Grad");
     }
 
     /// Die vollen Seiten so, wie sie am Display ankommen: nichts abgeschnitten, auch wenn der Rand leuchtet

@@ -550,6 +550,12 @@ async fn menu_action(app: App, act: menu::Action) {
             usb::send_up(&json!({"type": "library", "action": "play", "uri": uri}));
             app.lock().unwrap().menu = None; // zurück zur Spotify-Seite
         }
+        menu::Action::SaveFlip => {
+            let _ = std::fs::create_dir_all("/var/lib/ida");
+            if let Err(e) = std::fs::write(FLIP_FILE, if menu::flipped() { "1" } else { "0" }) {
+                tracing::warn!("Drehung speichern: {e}");
+            }
+        }
         menu::Action::SaveFrame => {
             let _ = std::fs::create_dir_all("/var/lib/ida");
             if let Err(e) = std::fs::write(FRAME_FILE, if menu::frame_on() { "1" } else { "0" }) {
@@ -678,6 +684,8 @@ const BRIGHT_FILE: &str = "/var/lib/ida/brightness";
 
 /// Fotorahmen an („1“) oder aus
 const FRAME_FILE: &str = "/var/lib/ida/photoframe";
+/// „1“, wenn das Display um 180 Grad gedreht ist
+const FLIP_FILE: &str = "/var/lib/ida/flip";
 
 type App = Arc<Mutex<Inner>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -786,6 +794,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_lyrics = screen::Renderer::new(fb.w, fb.h);
         let mut page_week = screen::Renderer::new(fb.w, fb.h);
         let mut page_home = screen::Renderer::new(fb.w, fb.h);
+        menu::FLIP.store(std::fs::read_to_string(FLIP_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
         menu::FRAME.store(std::fs::read_to_string(FRAME_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
         // Fotorahmen: letzte Berührung, ob gerade Fotos zu sehen sind, das entschlüsselte Bild
         let mut last_touch = Instant::now();
@@ -820,6 +829,8 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             // Antippen und Wischen zuerst: es kann das Display wecken
             while let Ok(g) = tap_rx.try_recv() {
                 last_touch = now;
+                // der Touch dreht sich nicht mit: Stellen und Richtungen selbst umrechnen
+                let g = if menu::flipped() { g.rotated(fw, fh) } else { g };
                 if carding {
                     // Antippen oder Wischen schließt nur die Antwort-Karte
                     if matches!(g, touch::Gesture::Tap(_) | touch::Gesture::Hold(_) | touch::Gesture::Release { .. } | touch::Gesture::ScrollEnd { .. }) {
@@ -842,6 +853,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     }
                 }
             }
+            fb.flip = menu::flipped();
             // Smart Home: neu fragen, solange die Geräte zu sehen sind (auch bei offener Liste)
             let ask = {
                 let mut a = app.lock().unwrap();
