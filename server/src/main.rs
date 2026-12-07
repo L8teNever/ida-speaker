@@ -9,6 +9,7 @@ mod dsp;
 mod home;
 mod mixer;
 mod night;
+mod photos;
 mod room;
 mod spotify;
 mod timers;

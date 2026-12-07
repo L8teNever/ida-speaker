@@ -856,6 +856,29 @@ impl Renderer {
         true
     }
 
+    /// Fotorahmen: Foto mittig auf Schwarz, Uhrzeit unten rechts auf dunkler Fläche
+    pub fn set_photo(&mut self, photo: &Cover, clock: &str) -> bool {
+        let key = format!("photo|{}|{clock}", photo.url);
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.from_menu = true; // danach wieder alles neu
+        self.buf.fill(0);
+        let (ox, oy) = ((self.w.saturating_sub(photo.w)) / 2, (self.h.saturating_sub(photo.h)) / 2);
+        for y in 0..photo.h.min(self.h) {
+            let n = photo.w.min(self.w);
+            let at = (y + oy) * self.w + ox;
+            self.buf[at..at + n].copy_from_slice(&photo.px[y * photo.w..y * photo.w + n]);
+        }
+        let (w, h) = (self.w as f32, self.h as f32);
+        self.fade = 0.6;
+        self.fill_rrect(w - 160.0, h - 74.0, 140.0, 54.0, 16.0, 0x000000);
+        self.fade = 1.0;
+        self.text(clock, 34.0, w - 90.0, h - 35.0, 0xffffff, 1, 130.0);
+        true
+    }
+
     /// Timer-Seite: oben „Timer“ und die Uhrzeit, groß die Restzeit, darunter ein Balken, der kürzer wird.
     /// `left`/`total` in Sekunden. Liefert true bei Änderung.
     pub fn set_timer(&mut self, left: u32, total: u32, clock: &str) -> bool {

@@ -8,6 +8,7 @@ mod gateway;
 mod lyrics;
 mod menu;
 mod pages;
+mod photos;
 mod screen;
 mod smart;
 mod sys;
@@ -59,6 +60,8 @@ struct Inner {
     media: Option<Media>,
     /// Songtext zum aktuellen Lied (wird nachgeladen)
     lyrics: lyrics::Lookup,
+    /// Fotorahmen
+    photos: photos::Photos,
     /// Wetter für Uhr-mit-Wetter und Wetter-Seite
     weather: weather::Weather,
     /// Smart-Home-Geräte und Favoriten
@@ -214,6 +217,7 @@ fn on_station_msg(app: &App, v: &Value) {
         }
         Some("calendar") => app.lock().unwrap().cal.apply(v, now),
         Some("weather") => app.lock().unwrap().weather.apply(v, now),
+        Some("photos" | "photo") => app.lock().unwrap().photos.apply(v, now),
         Some("home") => {
             let mut a = app.lock().unwrap();
             a.smart.apply(v);
@@ -487,6 +491,12 @@ async fn menu_action(app: App, act: menu::Action) {
             usb::send_up(&json!({"type": "library", "action": "play", "uri": uri}));
             app.lock().unwrap().menu = None; // zurück zur Spotify-Seite
         }
+        menu::Action::SaveFrame => {
+            let _ = std::fs::create_dir_all("/var/lib/ida");
+            if let Err(e) = std::fs::write(FRAME_FILE, if menu::frame_on() { "1" } else { "0" }) {
+                tracing::warn!("Fotorahmen speichern: {e}");
+            }
+        }
         menu::Action::SaveBrightness => {
             let _ = std::fs::create_dir_all("/var/lib/ida");
             if let Err(e) = std::fs::write(BRIGHT_FILE, menu::bright().to_string()) {
@@ -607,6 +617,9 @@ fn menu_lines(st: &Value) -> Vec<(String, String)> {
 /// Gespeicherte Display-Helligkeit (Prozent)
 const BRIGHT_FILE: &str = "/var/lib/ida/brightness";
 
+/// Fotorahmen an („1“) oder aus
+const FRAME_FILE: &str = "/var/lib/ida/photoframe";
+
 type App = Arc<Mutex<Inner>>;
 type Res = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -714,6 +727,11 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_lyrics = screen::Renderer::new(fb.w, fb.h);
         let mut page_week = screen::Renderer::new(fb.w, fb.h);
         let mut page_home = screen::Renderer::new(fb.w, fb.h);
+        menu::FRAME.store(std::fs::read_to_string(FRAME_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
+        // Fotorahmen: letzte Berührung, ob gerade Fotos zu sehen sind, das entschlüsselte Bild
+        let mut last_touch = Instant::now();
+        let mut framing = false;
+        let mut frame_img: Option<screen::Cover> = None;
         let mut page_clockw = screen::Renderer::new(fb.w, fb.h);
         let mut page_weather = screen::Renderer::new(fb.w, fb.h);
         if let Ok(text) = std::fs::read_to_string(FAV_FILE) {
@@ -740,6 +758,14 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             let night = is_night(hour);
             // Antippen und Wischen zuerst: es kann das Display wecken
             while let Ok(g) = tap_rx.try_recv() {
+                last_touch = now;
+                if framing {
+                    // Antippen oder Wischen beendet nur den Fotorahmen
+                    if matches!(g, touch::Gesture::Tap(_) | touch::Gesture::Hold(_) | touch::Gesture::Release { .. } | touch::Gesture::ScrollEnd { .. }) {
+                        framing = false;
+                    }
+                    continue;
+                }
                 if let Some(tap) = on_gesture(&app, g, fw, fh, lit, now) {
                     let act = on_tap(&app, tap, fw, fh, lit, night);
                     if act != menu::Action::None {
@@ -828,6 +854,34 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let user = menu::bright();
                 b.set(if level <= 30 || night { (user / 5).max(5) } else { user });
             }
+            // Fotorahmen: nur wenn sonst nichts los ist (kein Gespräch, Timer oder Musik) und lange nicht berührt
+            let quiet = menu::frame_on() && mode == screen::Mode::Idle && timer.is_none() && !media.as_ref().is_some_and(|m| m.playing);
+            if quiet && now.saturating_duration_since(last_touch) >= photos::IDLE {
+                let (ask, current) = {
+                    let mut a = app.lock().unwrap();
+                    (a.photos.request(now), a.photos.current.clone())
+                };
+                if let Some(q) = ask {
+                    usb::send_up(&q);
+                }
+                if let Some((id, jpeg)) = current {
+                    if frame_img.as_ref().is_none_or(|i| i.url != id) {
+                        frame_img = screen::decode_cover(&id, &jpeg, fw.max(fh)).map_err(|e| tracing::warn!("Foto {id}: {e}")).ok();
+                    }
+                } else {
+                    frame_img = None;
+                }
+                if let Some(img) = &frame_img {
+                    framing = true;
+                    if r.set_photo(img, &hhmm) {
+                        fb.blit(&r.buf, r.w, r.h);
+                    }
+                    was_animating = true; // danach die Seiten neu zeichnen
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            }
+            framing = false;
             // jede Seite in ihr eigenes Bild (nur bei Änderung), dann nebeneinander ins Display
             dirty |= page_clock.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 });
             if let Some((left, total)) = timer {

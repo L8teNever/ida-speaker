@@ -4,11 +4,18 @@
 //! erledigt main.rs (`Action`).
 
 use crate::screen::Renderer;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Helligkeit des Displays in Prozent (10..100), vom Nutzer im Menü gestellt (main.rs liest und speichert sie)
 pub static BRIGHT: AtomicU32 = AtomicU32::new(100);
+
+/// Fotorahmen an? (im Menü gestellt, main.rs liest und speichert)
+pub static FRAME: AtomicBool = AtomicBool::new(false);
+
+pub fn frame_on() -> bool {
+    FRAME.load(Ordering::Relaxed)
+}
 
 pub fn bright() -> u32 {
     BRIGHT.load(Ordering::Relaxed).clamp(10, 100)
@@ -193,6 +200,7 @@ pub enum Action {
     UpdateStation,
     FlashBoard,
     SaveBrightness,
+    SaveFrame,
     /// Liste vom Server holen: playlists, tracks (id), search (q)
     LibRequest { action: String, id: String, q: String },
     /// Lied oder Playlist abspielen (Spotify-URI); das Menü schließt sich
@@ -228,6 +236,7 @@ pub enum Btn {
     Bright,
     BrightDown,
     BrightUp,
+    Frame,
     LibItem(usize),
     LibSearch,
     LibPlayAll,
@@ -336,7 +345,7 @@ impl Menu {
 
     /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
     pub fn key(&self) -> String {
-        format!("{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
+        format!("{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", frame_on(), self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
     }
 
     /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
@@ -448,6 +457,11 @@ impl Menu {
             Btn::Updates => {
                 self.page = Page::Update;
                 self.msg.clear();
+            }
+            Btn::Frame => {
+                FRAME.store(!frame_on(), Ordering::Relaxed);
+                self.msg = if frame_on() { "Fotos kommen nach 2 Minuten ohne Antippen".into() } else { String::new() };
+                return Action::SaveFrame;
             }
             Btn::Bright => {
                 self.page = Page::Brightness;
@@ -574,9 +588,9 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((top_btn(w - M - 150.0), Btn::Close));
             let bw = (w * 0.36).min(300.0);
             let bx = w - M - bw;
-            let bh = ((h - TOP - 60.0) / 5.0 - 10.0).min(70.0);
-            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
-                v.push((Rect { x: bx, y: TOP + 6.0 + i as f32 * (bh + 10.0), w: bw, h: bh }, b));
+            let bh = ((h - TOP - 60.0) / 6.0 - 8.0).min(70.0);
+            for (i, b) in [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Updates, Btn::Reboot].into_iter().enumerate() {
+                v.push((Rect { x: bx, y: TOP + 6.0 + i as f32 * (bh + 8.0), w: bw, h: bh }, b));
             }
         }
         Page::Wifi => {
@@ -678,6 +692,7 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Room => "Raum ändern".into(),
         Btn::Updates => "Updates".into(),
         Btn::Bright => "Helligkeit".into(),
+        Btn::Frame => if frame_on() { "Fotorahmen: An".into() } else { "Fotorahmen: Aus".into() },
         Btn::LibSearch => "Suche".into(),
         Btn::LibPlayAll => "Abspielen".into(),
         Btn::Star(i) => if m.lib.items.get(i).is_some_and(|x| x.uri == "fav") { "★".into() } else { "☆".into() },
@@ -1016,6 +1031,16 @@ mod tests {
         // Prozent direkt von der Kachel: Zurück schließt
         let mut p = Menu::percent("cover.a".into(), "Rollladen".into(), 20, now);
         assert_eq!(press(&mut p, Btn::Back), Action::Close);
+    }
+
+    #[test]
+    fn fotorahmen_schalten() {
+        let mut m = Menu::new(Instant::now());
+        FRAME.store(false, Ordering::Relaxed);
+        assert_eq!(press(&mut m, Btn::Frame), Action::SaveFrame);
+        assert!(frame_on());
+        assert_eq!(press(&mut m, Btn::Frame), Action::SaveFrame);
+        assert!(!frame_on());
     }
 
     #[test]

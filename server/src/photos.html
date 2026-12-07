@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fotorahmen</title>
+<style>
+  body { margin: 0; padding: 20px; background: #000; color: #fff; font: 16px system-ui, sans-serif; }
+  main { max-width: 760px; margin: auto; }
+  label.add { display: inline-block; padding: 14px 22px; border-radius: 14px; background: #1f6feb; cursor: pointer; }
+  input { display: none; }
+  #msg { color: #ffd166; min-height: 1.4em; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  figure { margin: 0; position: relative; }
+  img { width: 100%; aspect-ratio: 5 / 3; border-radius: 12px; background: #161616; display: block; }
+  button { position: absolute; top: 8px; right: 8px; border: 0; border-radius: 10px; padding: 6px 12px; background: #000b; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Fotorahmen</h1>
+  <p>Diese Bilder zeigt das Display, wenn der Fotorahmen am Gerät unter Einstellungen an ist.</p>
+  <label class="add">Fotos hochladen<input id="file" type="file" accept="image/*" multiple></label>
+  <p id="msg"></p>
+  <div id="grid"></div>
+</main>
+<script>
+const msg = document.getElementById("msg");
+const headers = { "x-fotos": "1" };
+
+async function load() {
+  const r = await fetch("/fotos/list");
+  const { ids } = await r.json();
+  const grid = document.getElementById("grid");
+  grid.replaceChildren(...ids.reverse().map((id) => {
+    const f = document.createElement("figure");
+    const img = document.createElement("img");
+    img.src = `/fotos/${id}`;
+    img.loading = "lazy";
+    const del = document.createElement("button");
+    del.textContent = "Löschen";
+    del.onclick = async () => {
+      if (!confirm("Dieses Foto löschen?")) return;
+      await fetch(`/fotos/${id}`, { method: "DELETE", headers });
+      load();
+    };
+    f.append(img, del);
+    return f;
+  }));
+}
+
+// im Browser auf 800×480 bringen (ganzes Bild, Rest schwarz), damit nur kleine JPEGs ankommen
+async function shrink(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const c = document.createElement("canvas");
+  c.width = 800;
+  c.height = 480;
+  const g = c.getContext("2d");
+  g.fillStyle = "#000";
+  g.fillRect(0, 0, 800, 480);
+  const k = Math.min(800 / bmp.width, 480 / bmp.height);
+  const w = bmp.width * k, h = bmp.height * k;
+  g.drawImage(bmp, (800 - w) / 2, (480 - h) / 2, w, h);
+  return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("Umwandeln ging nicht"))), "image/jpeg", 0.85));
+}
+
+document.getElementById("file").onchange = async (e) => {
+  const files = [...e.target.files];
+  let done = 0;
+  for (const file of files) {
+    msg.textContent = `Lade ${done + 1} von ${files.length} …`;
+    try {
+      const r = await fetch("/fotos/upload", { method: "POST", headers, body: await shrink(file) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Fehler ${r.status}`);
+      done++;
+    } catch (err) {
+      msg.textContent = `${file.name}: ${err.message}`;
+      break;
+    }
+  }
+  if (done === files.length) msg.textContent = `${done} Foto(s) hochgeladen`;
+  e.target.value = "";
+  load();
+};
+
+load();
+</script>
+</body>
+</html>

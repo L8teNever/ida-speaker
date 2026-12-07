@@ -28,6 +28,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             }),
         )
         .route("/health", get(|| async { "ok" }))
+        .merge(crate::photos::routes())
         .route("/board", get(board::ws_handler))
         .route("/api/state", get(state))
         .route("/api/settings", put(put_settings))

@@ -266,6 +266,16 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
                 room.send_json(reply);
             });
         }
+        // Fotorahmen der Station: Liste der Fotos oder eines davon
+        "photo" => {
+            if !room.has_screen.load(Ordering::Relaxed) {
+                return;
+            }
+            let (data, room) = (hub.dir.clone(), room.clone());
+            tokio::task::spawn_blocking(move || {
+                room.send_json(crate::photos::station(&data, &m.action, &m.id));
+            });
+        }
         // Für die Station: calendar (from, to), home (list, toggle, position) und weather
         "calendar" | "home" | "weather" => {
             if !room.has_screen.load(Ordering::Relaxed) {
