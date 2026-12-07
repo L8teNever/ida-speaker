@@ -26,6 +26,9 @@ pub fn routes() -> Router<Arc<Hub>> {
         .route("/fotos/list", get(list))
         .route("/fotos/upload", post(upload))
         .route("/fotos/{id}", get(image).delete(remove))
+        // dasselbe für IDA, das nur `/api/` durchreicht und Bilder als JSON schickt
+        .route("/api/photos", get(list).post(upload_json))
+        .route("/api/photos/{id}", get(image).delete(remove_api))
 }
 
 fn dir(data: &FsPath) -> PathBuf {
@@ -99,6 +102,29 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        acc = (acc << 6 | v as u32) & 0xff_ffff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// Antwort an die Station: `list` → alle Namen, `get` → ein Bild
 pub fn station(data: &FsPath, action: &str, id: &str) -> Value {
     if action == "get" {
@@ -122,10 +148,32 @@ async fn upload(State(hub): State<Arc<Hub>>, headers: HeaderMap, body: Bytes) ->
     if !from_page(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    store(&hub, &body)
+}
+
+#[derive(serde::Deserialize)]
+struct Upload {
+    /// JPEG als Base64
+    data: String,
+}
+
+/// `Json` verlangt `content-type: application/json`; das darf eine fremde Seite nicht ohne Erlaubnis schicken
+async fn upload_json(State(hub): State<Arc<Hub>>, Json(u): Json<Upload>) -> Response {
+    match unbase64(&u.data) {
+        Some(bytes) => store(&hub, &bytes),
+        None => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Das ist kein Bild"})),
+        )
+            .into_response(),
+    }
+}
+
+fn store(hub: &Hub, bytes: &[u8]) -> Response {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    match save(&hub.dir, &body, stamp) {
+    match save(&hub.dir, bytes, stamp) {
         Ok(id) => Json(json!({"id": id})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     }
@@ -146,7 +194,15 @@ async fn remove(
     if !from_page(&headers) {
         return StatusCode::FORBIDDEN;
     }
-    if valid(&id) && std::fs::remove_file(dir(&hub.dir).join(format!("{id}.jpg"))).is_ok() {
+    delete(&hub, &id)
+}
+
+async fn remove_api(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> StatusCode {
+    delete(&hub, &id)
+}
+
+fn delete(hub: &Hub, id: &str) -> StatusCode {
+    if valid(id) && std::fs::remove_file(dir(&hub.dir).join(format!("{id}.jpg"))).is_ok() {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND
@@ -170,6 +226,8 @@ mod tests {
         assert_eq!(station(&tmp, "get", "../rooms")["data"], "");
         assert_eq!(base64(b"Ma"), "TWE=");
         assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(unbase64("/9j/AQ==").unwrap(), [0xff, 0xd8, 0xff, 1]);
+        assert!(unbase64("data:image").is_none());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
