@@ -46,6 +46,32 @@ impl Mode {
     }
 }
 
+/// Kurze Begrüßung beim Einschalten und Abschied beim Ausschalten des Displays
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Greet {
+    Hello,
+    Bye,
+}
+
+impl Greet {
+    pub fn duration(self) -> std::time::Duration {
+        std::time::Duration::from_millis(match self {
+            Greet::Hello => 1400,
+            Greet::Bye => 1500,
+        })
+    }
+
+    /// Hintergrundbeleuchtung sanft hoch- bzw. herunterfahren (1..=`target` %)
+    pub fn backlight(self, p: f32, target: u32) -> u32 {
+        let t = target.clamp(1, 100) as f32;
+        let k = match self {
+            Greet::Hello => smoothstep(0.0, 0.25, p),
+            Greet::Bye => 1.0 - smoothstep(0.60, 1.0, p),
+        };
+        (1.0 + (t - 1.0) * k).round().clamp(1.0, 100.0) as u32
+    }
+}
+
 /// Cover eines Lieds, schon dekodiert (0x00RRGGBB)
 pub struct Cover {
     pub url: String,
@@ -1104,6 +1130,108 @@ impl Renderer {
         }
     }
 
+    /// Unterer Kreisbogen (Lächeln) um (cx, cy) mit Radius `r`, halber Öffnung `half_angle` (rad) und runden Enden
+    fn smile_arc(&mut self, cx: f32, cy: f32, r: f32, half_angle: f32, thick: f32, color: u32) {
+        let (sa, ca) = (half_angle.sin(), half_angle.cos());
+        let (ex, ey) = (r * sa, r * ca);
+        let pad = thick / 2.0 + 2.0;
+        let x0 = (cx - ex - pad).floor() as i32;
+        let x1 = (cx + ex + pad).ceil() as i32;
+        let y0 = (cy + ey - pad).floor() as i32;
+        let y1 = (cy + r + pad).ceil() as i32;
+        for py in y0..=y1 {
+            for px in x0..=x1 {
+                let (ax, dy) = ((px as f32 + 0.5 - cx).abs(), py as f32 + 0.5 - cy);
+                let d = if dy > 0.0 && ax * ca < dy * sa {
+                    ((ax * ax + dy * dy).sqrt() - r).abs()
+                } else {
+                    ((ax - ex).powi(2) + (dy - ey).powi(2)).sqrt()
+                };
+                self.blend(px, py, color, (thick / 2.0 + 0.5 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Begrüßung („Hallo“, Augen öffnen sich und blinzeln) oder Abschied („Auf Wiedersehen“, Augen schließen sich).
+    /// `p` 0..1 = Fortschritt, `level` 0..100 = Helligkeit (nachts dunkler).
+    pub fn draw_greet(&mut self, kind: Greet, p: f32, level: u32) {
+        let p = p.clamp(0.0, 1.0);
+        self.key = "greet".into();
+        self.clear_page();
+        let lvl = level.min(100) as f32 / 100.0;
+        let dim = if level <= 30 { 0.65 } else { 1.0 };
+        let ease_out = |x: f32| {
+            let t = 1.0 - x.clamp(0.0, 1.0);
+            1.0 - t * t * t
+        };
+        let (cx, cy) = (self.w as f32 / 2.0, self.h as f32 / 2.0);
+        let (alpha, open, smile_a, face_dy, text_dy, eye_col, smile_col, text_col, label, text_px, glow_a) = match kind {
+            Greet::Hello => {
+                let enter = smoothstep(0.0, 0.28, p);
+                let exit = 1.0 - smoothstep(0.76, 1.0, p);
+                let a = enter * exit;
+                let mut open = smoothstep(0.04, 0.30, p);
+                // kurzes freundliches Blinzeln in der Mitte
+                let blink = smoothstep(0.0, 1.0, 1.0 - ((p - 0.54).abs() / 0.065).clamp(0.0, 1.0));
+                open *= 1.0 - 0.92 * blink;
+                let face_dy = 14.0 * (1.0 - ease_out(p / 0.30)) - 6.0 * smoothstep(0.76, 1.0, p);
+                let text_dy = 22.0 * (1.0 - ease_out(p / 0.34)) - 8.0 * smoothstep(0.76, 1.0, p);
+                let smile_a = smoothstep(0.14, 0.38, p) * exit;
+                let glow_a = 0.85 * smoothstep(0.0, 0.25, p) * (1.0 - smoothstep(0.72, 1.0, p));
+                (a, open, smile_a, face_dy, text_dy, 0xf4faff, 0x8be2ff, 0xffffff, "Hallo", 82.0, glow_a)
+            }
+            Greet::Bye => {
+                let enter = smoothstep(0.0, 0.20, p);
+                let exit = 1.0 - smoothstep(0.68, 1.0, p);
+                let a = enter * exit;
+                let open = 1.0 - smoothstep(0.26, 0.58, p);
+                let face_dy = -8.0 * (1.0 - ease_out(p / 0.22)) + 6.0 * (1.0 - open) + 12.0 * smoothstep(0.68, 1.0, p);
+                let text_dy = -8.0 * (1.0 - ease_out(p / 0.22)) + 16.0 * smoothstep(0.68, 1.0, p);
+                let smile_a = a * (0.45 + 0.55 * open);
+                let glow_a = 0.75 * enter * (1.0 - smoothstep(0.55, 0.96, p));
+                (a, open, smile_a, face_dy, text_dy, 0xf2efe8, 0xc9c2b8, 0xf2f0eb, "Auf Wiedersehen", 58.0, glow_a)
+            }
+        };
+        // weiches Rand-Leuchten passend zur Stimmung
+        let glow_k = glow_a * lvl;
+        if glow_k > 0.002 {
+            for &(i, a, ang) in &self.band {
+                let ang = ang as f32 / 65535.0;
+                let col = match kind {
+                    Greet::Hello => {
+                        let w = 0.5 + 0.5 * ((ang - p * 0.75) * 2.0 * PI).sin();
+                        (42.0 + (30.0 - 42.0) * w, 130.0 + (220.0 - 130.0) * w, 255.0 + (215.0 - 255.0) * w)
+                    }
+                    Greet::Bye => {
+                        let w = smoothstep(0.15, 0.80, p);
+                        (255.0 + (90.0 - 255.0) * w, 155.0 + (115.0 - 155.0) * w, 70.0 + (235.0 - 70.0) * w)
+                    }
+                };
+                let k = (glow_k * (a as f32 / 255.0)).clamp(0.0, 1.0);
+                let px = &mut self.buf[i as usize];
+                let mix = |sh: u32, c: f32| (((*px >> sh) & 0xff) as f32 * (1.0 - k) + c * k) as u32;
+                *px = mix(16, col.0) << 16 | mix(8, col.1) << 8 | mix(0, col.2);
+            }
+        }
+        // Gesicht: zwei gerundete Augen + sanftes Lächeln
+        let eye_y = cy - 58.0 + face_dy;
+        let eye_dx = 44.0;
+        let ew = 26.0 + 8.0 * (1.0 - open);
+        let eh = 6.0 + 40.0 * open;
+        let er = ew.min(eh) / 2.0;
+        if alpha > 0.004 {
+            self.fade = alpha * dim;
+            self.fill_rrect(cx - eye_dx - ew / 2.0, eye_y - eh / 2.0, ew, eh, er, eye_col);
+            self.fill_rrect(cx + eye_dx - ew / 2.0, eye_y - eh / 2.0, ew, eh, er, eye_col);
+            self.text(label, text_px, cx, cy + 94.0 + text_dy, text_col, 1, self.w as f32 - 2.0 * GLOW);
+        }
+        if smile_a > 0.004 {
+            self.fade = smile_a * dim;
+            self.smile_arc(cx, eye_y + 18.0, 34.0, 0.72, 5.5, smile_col);
+        }
+        self.fade = 1.0;
+    }
+
     /// Leuchtband für diesen Zeitpunkt (ms) zeichnen. `level` = Helligkeit 0..100 (Nachtmodus), `timer` = (Rest, gesamt) in s.
     pub fn glow(&mut self, mode: Mode, t: u64, level: u32, timer: Option<(u32, u32)>) {
         let lvl = level.min(100) as f32 / 100.0;
@@ -1582,6 +1710,35 @@ mod tests {
             dump(&r, &format!("{dir}/songtext.ppm"));
             dump(&out, &format!("{dir}/songtext-hoert.ppm"));
         }
+    }
+
+    /// Begrüßung („Hallo“) und Abschied („Auf Wiedersehen“): sichtbar in der Mitte, dunkel am Rand, Beleuchtung sanft
+    #[test]
+    fn begruessung_und_abschied() {
+        let mut r = Renderer::new(800, 480);
+        for (name, kind, p) in [
+            ("hallo-start", Greet::Hello, 0.12),
+            ("hallo-mitte", Greet::Hello, 0.38),
+            ("hallo-blinzeln", Greet::Hello, 0.54),
+            ("tschau-offen", Greet::Bye, 0.22),
+            ("tschau-zu", Greet::Bye, 0.60),
+        ] {
+            r.draw_greet(kind, p, 100);
+            assert_eq!(r.fade, 1.0);
+            assert!(r.buf.iter().any(|&px| px != 0), "{name}: sichtbar");
+            if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                dump(&r, &format!("{dir}/{name}.ppm"));
+            }
+        }
+        // am Ende ganz dunkel, danach setzt blank() sauber auf "off"
+        r.draw_greet(Greet::Bye, 1.0, 100);
+        assert!(r.buf.iter().all(|&px| px == 0), "am Ende dunkel");
+        assert!(r.blank(), "blank erkennt Wechsel auf off");
+        // Hintergrundbeleuchtung: beim Hallo hoch, beim Abschied runter
+        assert_eq!(Greet::Hello.backlight(0.0, 80), 1);
+        assert_eq!(Greet::Hello.backlight(0.5, 80), 80);
+        assert_eq!(Greet::Bye.backlight(0.3, 80), 80);
+        assert_eq!(Greet::Bye.backlight(1.0, 80), 1);
     }
 
     fn dump(r: &Renderer, path: &str) {

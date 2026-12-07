@@ -5,8 +5,9 @@
 //! Jede Änderung (und nach jedem Verbinden der aktuelle Stand) geht an den Server: Dort laufen die Routinen
 //! („wenn ich gehe: Display aus“), eingestellt in IDA unter Einstellungen → Lautsprecher → Routinen.
 //!
-//! Akku am Handy: Nur solange es da ist, wird es angepingt, und das nur alle 45 s. Bleibt eine Antwort aus,
-//! wird nach 8 s nachgefragt (damit „weg“ schnell erkannt wird). Ein Handy, das weg ist, merkt vom Anklopfen nichts.
+//! Akku am Handy: Nur solange es da ist, wird es angepingt (alle 12 s, 2 kurze Pakete). Bleibt eine Antwort aus,
+//! wird nach 3 s einmal nachgefragt (nach 2 Fehlschlägen gilt es als weg). Ist es weg, klopft der Pi alle 3 s an
+//! (kostet das Handy nichts, es ist ja nicht da) – so wird „kommt“ nach wenigen Sekunden erkannt.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ const FILE: &str = "/var/lib/ida/phone";
 /// So lange ist die Station zum Koppeln sichtbar
 pub const PAIR_WINDOW: Duration = Duration::from_secs(120);
 /// So viele Fehlschläge in Folge, bis das Handy als weg gilt
-const MISSES_AWAY: u32 = 3;
+const MISSES_AWAY: u32 = 2;
 /// „Grenze hier“: so viel schwächer darf das Signal noch sein
 const MARGIN: i32 = 2;
 /// Näher/weiter: so viel pro Tipp
@@ -171,13 +172,13 @@ pub fn decide(was: Option<bool>, near: bool, misses: &mut u32) -> bool {
     was == Some(true) && *misses < MISSES_AWAY
 }
 
-/// Wann wieder anklopfen? Da: selten (Akku am Handy), nach einem Aussetzer schnell nachfragen; weg: alle 12 s
-/// (kostet das Handy nichts, es ist ja nicht da).
+/// Wann wieder anklopfen? Da: alle 12 s (schont Akku und WLAN), nach einem Aussetzer sofort nach 3 s nachfragen;
+/// weg: alle 3 s (kostet das Handy nichts, es ist ja nicht da).
 pub fn next_probe(present: bool, misses: u32) -> Duration {
     Duration::from_secs(match (present, misses) {
-        (true, 0) => 45,
-        (true, _) => 8,
-        (false, _) => 12,
+        (true, 0) => 12,
+        (true, _) => 3,
+        (false, _) => 3,
     })
 }
 
@@ -240,8 +241,9 @@ pub fn parse_rssi(text: &str) -> Option<i32> {
 }
 
 /// Anklopfen: antwortet es auf l2ping, und wie stark ist das Signal dabei?
+/// Zwei Pakete reichen, damit die Verbindung kurz offen steht und `hcitool rssi` den Pegel lesen kann.
 async fn probe(mac: &str) -> (bool, Option<i32>) {
-    let Ok(mut child) = Command::new("l2ping").args(["-c", "3", "-t", "4", mac]).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn() else {
+    let Ok(mut child) = Command::new("l2ping").args(["-c", "2", "-t", "3", mac]).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn() else {
         return (false, None);
     };
     let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
@@ -252,7 +254,7 @@ async fn probe(mac: &str) -> (bool, Option<i32>) {
             if l.contains("bytes from") {
                 answers = true;
                 // Die Verbindung steht gerade: jetzt lässt sich die Signalstärke lesen
-                if let Ok(Ok(o)) = tokio::time::timeout(Duration::from_secs(3), Command::new("hcitool").args(["rssi", mac]).output()).await
+                if let Ok(Ok(o)) = tokio::time::timeout(Duration::from_secs(2), Command::new("hcitool").args(["rssi", mac]).output()).await
                     && let Some(r) = parse_rssi(&String::from_utf8_lossy(&o.stdout))
                 {
                     best = Some(best.map_or(r, |b: i32| b.max(r)));
@@ -260,12 +262,12 @@ async fn probe(mac: &str) -> (bool, Option<i32>) {
             }
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(15), read).await;
+    let _ = tokio::time::timeout(Duration::from_secs(10), read).await;
     let _ = child.kill().await;
     (answers, best)
 }
 
-/// Anwesenheit laufend prüfen. Da: alle 25 s (schont Akku und WLAN, das sich den Chip mit Bluetooth teilt), weg: alle 10 s.
+/// Anwesenheit laufend prüfen (Takt über `next_probe`).
 pub async fn run() {
     load();
     let mut misses = 0u32;
@@ -448,8 +450,7 @@ mod tests {
         let mut misses = 0;
         assert!(decide(None, true, &mut misses));
         assert!(decide(Some(true), false, &mut misses), "einmal nicht: noch da");
-        assert!(decide(Some(true), false, &mut misses));
-        assert!(!decide(Some(true), false, &mut misses), "dreimal: weg");
+        assert!(!decide(Some(true), false, &mut misses), "zweimal: weg");
         assert!(!decide(Some(false), false, &mut misses));
         assert!(decide(Some(false), true, &mut misses), "wieder da: sofort");
         assert_eq!(misses, 0);
@@ -458,9 +459,9 @@ mod tests {
 
     #[test]
     fn akku_schonend_anklopfen() {
-        assert_eq!(next_probe(true, 0), Duration::from_secs(45), "da: selten");
-        assert_eq!(next_probe(true, 1), Duration::from_secs(8), "Aussetzer: schnell nachfragen");
-        assert_eq!(next_probe(false, 3), Duration::from_secs(12));
+        assert_eq!(next_probe(true, 0), Duration::from_secs(12), "da: ruhig");
+        assert_eq!(next_probe(true, 1), Duration::from_secs(3), "Aussetzer: sofort nachfragen");
+        assert_eq!(next_probe(false, 2), Duration::from_secs(3), "weg: schnell merken, wenn es wiederkommt");
     }
 
     #[test]

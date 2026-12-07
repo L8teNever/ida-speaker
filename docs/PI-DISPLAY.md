@@ -48,14 +48,17 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
   kommen mit Wischen von unten nach oben über die Seite; zu mit Wischen nach unten oder nach 2 Minuten ohne Antippen.
 - Einstellungen → „Handy in der Nähe“ (`pi/src/phone.rs`): „Handy koppeln“ macht die Station 2 Minuten als
   „IDA Station“ sichtbar, das Handy koppelt in seinen Bluetooth-Einstellungen, der Pi nimmt ohne Code an. Gekoppelt
-  kennt er die feste Adresse (die wechselnden Adressen stören nicht). Danach `l2ping` alle 45 s, solange es da ist
-  (nach einem Aussetzer nach 8 s nachfragen; weg: alle 12 s), dabei Signal per `hcitool rssi`. Reichweite: „Grenze
-  hier“ (Signal jetzt − 2), Näher/Weiter, Überall (keine Grenze). „Weg“ erst nach 3 Fehlschlägen in Folge. Gemerkt in
+  kennt er die feste Adresse (die wechselnden Adressen stören nicht). Danach `l2ping` (2 Pakete) alle 12 s, solange es
+  da ist (nach einem Aussetzer nach 3 s nachfragen; weg: alle 3 s), dabei Signal per `hcitool rssi`. Reichweite: „Grenze
+  hier“ (Signal jetzt − 2), Näher/Weiter, Überall (keine Grenze). „Weg“ nach 2 Fehlschlägen in Folge. Gemerkt in
   `/var/lib/ida/phone`, Zustand in `/api/status` → `phone`.
 - Routinen (ab 0.6.24): Die Station meldet `{"type":"presence","present":…,"name":…}` an den Server, bei jeder Änderung
   und nach jedem Verbinden (`welcome`). Die Routinen laufen im Server (`server/src/routines.rs`), eingestellt in IDA
   unter Einstellungen → Lautsprecher → Routinen. „Display aus“ kommt als `{"type":"screen","on":false}`: dunkel bis
   Antippen, bis das Handy wiederkommt oder IDA etwas zeigt; Klingeln weckt immer.
+- Begrüßung und Abschied (ab 0.6.25): Geht das Display an, zeigt es kurz „Hallo“ mit sich öffnenden Augen und sanft
+  hochfahrender Beleuchtung (`screen::Greet::Hello`, 1,4 s; Antippen, Klingeln oder Gespräch blenden sofort aus). Geht
+  es aus, zeigt es „Auf Wiedersehen“ mit sich schließenden Augen und dimmt sanft auf 0 (`screen::Greet::Bye`, 1,5 s).
 - Einstellungen → „Display drehen“ dreht Bild (`Fb::flip`) und Touch (`Gesture::rotated`) um 180°, gemerkt in
   `/var/lib/ida/flip`.
 - Solange man mit IDA redet, liegt eine Karte über den Seiten (`pi/src/card.rs`, `Renderer::set_card`): erst das Verstandene

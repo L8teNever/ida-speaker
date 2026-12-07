@@ -1,6 +1,6 @@
 [package]
 name = "pi-station"
-version = "0.6.24"
+version = "0.6.25"
 edition = "2024"
 description = "Raum-Station für den Raspberry Pi: Display, Verwaltungsseite, Board flashen, ida-connect koppeln"
 license = "MIT"

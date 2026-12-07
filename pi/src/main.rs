@@ -174,6 +174,56 @@ fn screen_on(night: bool, ringing: bool, off: bool, touch_until: Option<Instant>
     ringing || touch_until.is_some_and(|t| t > now) || (!off && (!night || ai_until.is_some_and(|t| t > unix)))
 }
 
+/// Was das Display gerade tut: aus, Begrüßung/Abschied oder normaler Inhalt
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DisplayPhase {
+    Off,
+    Greet(screen::Greet, f32),
+    Normal,
+}
+
+/// Übergang zwischen aus und an: beim Einschalten kurzes „Hallo“, beim Ausschalten erst „Auf Wiedersehen“
+/// und erst danach dunkel. Bei Dringendem (Klingeln, Gespräch) entfällt das „Hallo“.
+fn step_greet(lit: &mut bool, greet: &mut Option<(screen::Greet, Instant)>, on: bool, urgent: bool, now: Instant) -> DisplayPhase {
+    if on {
+        if urgent {
+            *greet = None;
+            *lit = true;
+            return DisplayPhase::Normal;
+        }
+        if !*lit {
+            *lit = true;
+            *greet = Some((screen::Greet::Hello, now));
+        } else if matches!(*greet, Some((screen::Greet::Bye, _))) {
+            *greet = None;
+        }
+        if let Some((screen::Greet::Hello, since)) = *greet {
+            let p = now.saturating_duration_since(since).as_secs_f32() / screen::Greet::Hello.duration().as_secs_f32();
+            if p < 1.0 {
+                return DisplayPhase::Greet(screen::Greet::Hello, p);
+            }
+            *greet = None;
+        }
+        return DisplayPhase::Normal;
+    }
+    if *lit {
+        if !matches!(*greet, Some((screen::Greet::Bye, _))) {
+            *greet = Some((screen::Greet::Bye, now));
+        }
+        if let Some((screen::Greet::Bye, since)) = *greet {
+            let p = now.saturating_duration_since(since).as_secs_f32() / screen::Greet::Bye.duration().as_secs_f32();
+            if p < 1.0 {
+                return DisplayPhase::Greet(screen::Greet::Bye, p);
+            }
+        }
+        *greet = None;
+        *lit = false;
+    } else {
+        *greet = None;
+    }
+    DisplayPhase::Off
+}
+
 /// Spotify-Screen zeigen? Solange es läuft, und pausiert noch ein paar Minuten.
 fn media_shown(m: &Media, now: Instant) -> bool {
     m.running && !m.track.is_empty() && (m.playing || now.saturating_duration_since(m.changed) < MEDIA_PAUSED_KEEP)
@@ -977,7 +1027,8 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let start = Instant::now();
         let mut was_animating = true;
         let mut dirty = true;
-        let mut lit = true;
+        let mut lit = false;
+        let mut greet: Option<(screen::Greet, Instant)> = None;
         let (mut hud_val, mut hud_shown) = (0.0f32, false);
         loop {
             let now = Instant::now();
@@ -1004,8 +1055,12 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     }
                     continue;
                 }
-                if let Some(tap) = on_gesture(&app, g, fw, fh, lit, now) {
-                    let act = on_tap(&app, tap, fw, fh, lit, night);
+                let awake = lit && !matches!(greet, Some((screen::Greet::Bye, _)));
+                if matches!(greet, Some((screen::Greet::Hello, _))) {
+                    greet = None; // Antippen oder Wischen beendet das „Hallo“ sofort
+                }
+                if let Some(tap) = on_gesture(&app, g, fw, fh, awake, now) {
+                    let act = on_tap(&app, tap, fw, fh, awake, night);
                     if act != menu::Action::None {
                         rt.spawn(menu_action(app.clone(), act));
                     }
@@ -1038,6 +1093,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     fb.blit(&r.buf, r.w, r.h);
                 }
                 lit = true;
+                greet = None;
                 carding = false;
                 was_animating = true; // danach das Leuchtband neu zeichnen
                 std::thread::sleep(Duration::from_millis(50));
@@ -1047,7 +1103,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let a = app.lock().unwrap();
                 (a.volume.unwrap_or(0) as f32, a.volume_at.map(|at| volume_alpha(now.saturating_duration_since(at))).unwrap_or(0.0))
             };
-            let (cur, hint, media, cover, lyr, on) = {
+            let (cur, hint, media, cover, lyr, on, ringing) = {
                 let mut a = app.lock().unwrap();
                 if a.ai_until.is_some_and(|u| u <= unix_now()) {
                     a.ai_until = None; // abgelaufen: wieder normal
@@ -1055,7 +1111,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let cur = shown(&a, now);
                 let ringing = cur.as_ref().is_some_and(|c| c.mode == "ringing");
                 let on = screen_on(night, ringing, a.screen_off, a.touch_until, a.ai_until, now, unix_now());
-                (cur, a.hint.clone(), a.media.clone().filter(|m| media_shown(m, now)), a.cover.clone(), a.lyrics.clone(), on)
+                (cur, a.hint.clone(), a.media.clone().filter(|m| media_shown(m, now)), a.cover.clone(), a.lyrics.clone(), on, ringing)
             };
             let timer = timer_left(cur.as_ref(), now);
             let list = pages::list(timer.is_some(), media.is_some());
@@ -1074,28 +1130,47 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 }
                 (a.pager.pos(&list, fw, now), a.pager.moving(now), a.pager.favs_up(now))
             };
-            if !on {
-                if let Some(b) = backlight.as_mut() {
-                    b.off();
-                }
-                if r.blank() {
-                    fb.blit(&r.buf, r.w, r.h);
-                }
-                lit = false;
-                carding = false;
-                was_animating = true; // beim Aufwachen das Leuchtband neu zeichnen
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
-            lit = true;
             let mode = screen::Mode::parse(cur.as_ref().map(|c| c.mode.as_str()).unwrap_or("idle"));
             // Helligkeit: vom Server (über das Board), nachts gedimmt
             let level = cur.as_ref().and_then(|c| c.level).unwrap_or(if night { 10 } else { 100 });
-            if let Some(b) = backlight.as_mut() {
+            let target_bright = {
                 let user = menu::bright();
-                b.set(if level <= 30 || night { (user / 5).max(5) } else { user });
-            }
+                if level <= 30 || night { (user / 5).max(5) } else { user }
+            };
             let card = Some(app.lock().unwrap().card.clone()).filter(|c| c.visible(now));
+            let urgent = ringing || card.is_some() || mode != screen::Mode::Idle;
+            match step_greet(&mut lit, &mut greet, on, urgent, now) {
+                DisplayPhase::Off => {
+                    if let Some(b) = backlight.as_mut() {
+                        b.off();
+                    }
+                    if r.blank() {
+                        fb.blit(&r.buf, r.w, r.h);
+                    }
+                    carding = false;
+                    framing = false;
+                    was_animating = true; // beim Aufwachen das Leuchtband neu zeichnen
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                DisplayPhase::Greet(kind, p) => {
+                    if let Some(b) = backlight.as_mut() {
+                        b.set(kind.backlight(p, target_bright));
+                    }
+                    r.draw_greet(kind, p, level);
+                    fb.blit(&r.buf, r.w, r.h);
+                    carding = false;
+                    framing = false;
+                    dirty = true;
+                    was_animating = true;
+                    std::thread::sleep(Duration::from_millis(33));
+                    continue;
+                }
+                DisplayPhase::Normal => {}
+            }
+            if let Some(b) = backlight.as_mut() {
+                b.set(target_bright);
+            }
             // Fotorahmen: nur wenn sonst nichts los ist (kein Gespräch, Timer oder Musik) und lange nicht berührt
             let quiet = menu::frame_on() && card.is_none() && mode == screen::Mode::Idle && timer.is_none() && !media.as_ref().is_some_and(|m| m.playing);
             if quiet && now.saturating_duration_since(last_touch) >= photos::IDLE {
@@ -1661,6 +1736,33 @@ mod tests {
         assert_eq!(m.heard(now, 20_000), 0);
         m.playing = false;
         assert_eq!(m.heard(now, 250), 10_000, "pausiert: nichts abziehen");
+    }
+
+    #[test]
+    fn hallo_und_abschied_ablauf() {
+        let t0 = Instant::now();
+        let (mut lit, mut greet) = (false, None);
+        // Start im Dunkeln: sofort aus, kein Abschied
+        assert_eq!(step_greet(&mut lit, &mut greet, false, false, t0), DisplayPhase::Off);
+        assert!(!lit);
+        // Display geht an: erst Hallo, danach normal
+        assert!(matches!(step_greet(&mut lit, &mut greet, true, false, t0), DisplayPhase::Greet(screen::Greet::Hello, p) if p == 0.0));
+        assert!(lit);
+        assert!(matches!(step_greet(&mut lit, &mut greet, true, false, t0 + Duration::from_millis(500)), DisplayPhase::Greet(screen::Greet::Hello, p) if p > 0.2 && p < 0.8));
+        assert_eq!(step_greet(&mut lit, &mut greet, true, false, t0 + Duration::from_secs(2)), DisplayPhase::Normal);
+        // Display geht aus: erst Abschied, danach wirklich aus
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(matches!(step_greet(&mut lit, &mut greet, false, false, t1), DisplayPhase::Greet(screen::Greet::Bye, p) if p == 0.0));
+        assert!(lit, "während des Abschieds bleibt die Beleuchtung noch an");
+        assert_eq!(step_greet(&mut lit, &mut greet, false, false, t1 + Duration::from_secs(2)), DisplayPhase::Off);
+        assert!(!lit);
+        // Klingeln beim Aufwachen: kein Hallo davor
+        let t2 = t1 + Duration::from_secs(5);
+        assert_eq!(step_greet(&mut lit, &mut greet, true, true, t2), DisplayPhase::Normal);
+        assert!(lit && greet.is_none());
+        // Während des Abschieds wieder an (z. B. angetippt): bricht sofort ab
+        assert!(matches!(step_greet(&mut lit, &mut greet, false, false, t2), DisplayPhase::Greet(screen::Greet::Bye, _)));
+        assert_eq!(step_greet(&mut lit, &mut greet, true, false, t2 + Duration::from_millis(300)), DisplayPhase::Normal);
     }
 
 }
