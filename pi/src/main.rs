@@ -4,6 +4,7 @@
 
 mod board;
 mod cal;
+mod card;
 mod gateway;
 mod lyrics;
 mod menu;
@@ -62,6 +63,8 @@ struct Inner {
     lyrics: lyrics::Lookup,
     /// Fotorahmen
     photos: photos::Photos,
+    /// Antwort-Karte: Frage und Antwort des laufenden Gesprächs
+    card: card::Card,
     /// Wetter für Uhr-mit-Wetter und Wetter-Seite
     weather: weather::Weather,
     /// Smart-Home-Geräte und Favoriten
@@ -218,6 +221,7 @@ fn on_station_msg(app: &App, v: &Value) {
         Some("calendar") => app.lock().unwrap().cal.apply(v, now),
         Some("weather") => app.lock().unwrap().weather.apply(v, now),
         Some("photos" | "photo") => app.lock().unwrap().photos.apply(v, now),
+        Some("talk" | "card") => app.lock().unwrap().card.apply(v, now),
         Some("home") => {
             let mut a = app.lock().unwrap();
             a.smart.apply(v);
@@ -229,6 +233,7 @@ fn on_station_msg(app: &App, v: &Value) {
             if let Some(page) = v["page"].as_str().filter(|p| !p.is_empty()) {
                 // Seite zeigen (und nachts das Display kurz wecken); „wieder normal“ gibt es hier nicht
                 a.page_req = Some(page.to_string());
+                a.card.dismiss(); // sonst verdeckt die Antwort-Karte die Seite
                 a.touch_until = Some(now + Duration::from_secs(120));
                 tracing::info!("Display: Seite {page} (IDA)");
             } else if until > unix_now() {
@@ -732,6 +737,9 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut last_touch = Instant::now();
         let mut framing = false;
         let mut frame_img: Option<screen::Cover> = None;
+        let mut page_card = screen::Renderer::new(fb.w, fb.h);
+        // liegt gerade die Antwort-Karte über den Seiten?
+        let mut carding = false;
         let mut page_clockw = screen::Renderer::new(fb.w, fb.h);
         let mut page_weather = screen::Renderer::new(fb.w, fb.h);
         if let Ok(text) = std::fs::read_to_string(FAV_FILE) {
@@ -759,6 +767,14 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             // Antippen und Wischen zuerst: es kann das Display wecken
             while let Ok(g) = tap_rx.try_recv() {
                 last_touch = now;
+                if carding {
+                    // Antippen oder Wischen schließt nur die Antwort-Karte
+                    if matches!(g, touch::Gesture::Tap(_) | touch::Gesture::Hold(_) | touch::Gesture::Release { .. } | touch::Gesture::ScrollEnd { .. }) {
+                        app.lock().unwrap().card.dismiss();
+                        carding = false;
+                    }
+                    continue;
+                }
                 if framing {
                     // Antippen oder Wischen beendet nur den Fotorahmen
                     if matches!(g, touch::Gesture::Tap(_) | touch::Gesture::Hold(_) | touch::Gesture::Release { .. } | touch::Gesture::ScrollEnd { .. }) {
@@ -799,6 +815,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     fb.blit(&r.buf, r.w, r.h);
                 }
                 lit = true;
+                carding = false;
                 was_animating = true; // danach das Leuchtband neu zeichnen
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -842,6 +859,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     fb.blit(&r.buf, r.w, r.h);
                 }
                 lit = false;
+                carding = false;
                 was_animating = true; // beim Aufwachen das Leuchtband neu zeichnen
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
@@ -854,8 +872,9 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let user = menu::bright();
                 b.set(if level <= 30 || night { (user / 5).max(5) } else { user });
             }
+            let card = Some(app.lock().unwrap().card.clone()).filter(|c| c.visible(now));
             // Fotorahmen: nur wenn sonst nichts los ist (kein Gespräch, Timer oder Musik) und lange nicht berührt
-            let quiet = menu::frame_on() && mode == screen::Mode::Idle && timer.is_none() && !media.as_ref().is_some_and(|m| m.playing);
+            let quiet = menu::frame_on() && card.is_none() && mode == screen::Mode::Idle && timer.is_none() && !media.as_ref().is_some_and(|m| m.playing);
             if quiet && now.saturating_duration_since(last_touch) >= photos::IDLE {
                 let (ask, current) = {
                     let mut a = app.lock().unwrap();
@@ -882,6 +901,20 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 }
             }
             framing = false;
+            // Antwort-Karte statt der Seiten; Leuchtband und Lautstärke bleiben
+            if let Some(c) = &card {
+                carding = true;
+                page_card.set_card(c);
+                let hud = if vol_a > 0.0 { vol } else { 0.0 };
+                r.compose(&[&page_card], 0.0);
+                r.glow(mode, t, level, timer);
+                r.volume_hud(hud, vol_a);
+                fb.blit(&r.buf, r.w, r.h);
+                was_animating = true; // danach die Seiten neu zeichnen
+                std::thread::sleep(Duration::from_millis(if mode != screen::Mode::Idle || vol_a > 0.0 { 33 } else { 100 }));
+                continue;
+            }
+            carding = false;
             // jede Seite in ihr eigenes Bild (nur bei Änderung), dann nebeneinander ins Display
             dirty |= page_clock.set_clock(&hhmm, &hint, if level <= 30 { 150 } else { 255 });
             if let Some((left, total)) = timer {

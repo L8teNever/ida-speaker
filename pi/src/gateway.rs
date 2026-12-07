@@ -55,7 +55,7 @@ pub trait Io: Send + Sync + 'static {
 
 /// Nachrichten, die nur die Station (Display) angehen
 fn is_station_msg(v: &Value) -> bool {
-    matches!(v["type"].as_str(), Some("media" | "display" | "library" | "calendar" | "home" | "weather" | "photos" | "photo"))
+    matches!(v["type"].as_str(), Some("media" | "display" | "library" | "calendar" | "home" | "weather" | "photos" | "photo" | "talk" | "card"))
 }
 
 /// Nachrichten ans Board, die die Station mitliest (Lautstärke für die Anzeige oben); gehen trotzdem ans Board
@@ -432,12 +432,16 @@ mod tests {
         ws.send(Message::Text(r#"{"type":"welcome","volume":40}"#.into())).await.unwrap();
         ws.send(Message::Text(r#"{"type":"media","playing":true,"track":"Lied"}"#.into())).await.unwrap();
         ws.send(Message::Text(r#"{"type":"display","until":123}"#.into())).await.unwrap();
+        ws.send(Message::Text(r#"{"type":"talk","heard":"Hallo"}"#.into())).await.unwrap();
+        ws.send(Message::Text(r#"{"type":"card","big":"56"}"#.into())).await.unwrap();
         ws.send(Message::Binary(vec![9u8; 3000].into())).await.unwrap();
         wait_for(&io, |s| s.iter().filter(|(t, _)| *t == frame::PCM_DOWN).count() == 3).await;
         {
             // media/display gehen an die Station, nicht ans Board; welcome liest die Station mit (Lautstärke)
             let st = io.station.lock().unwrap();
-            assert_eq!(st.len(), 3);
+            assert_eq!(st.len(), 5);
+            assert_eq!(st[3]["heard"], "Hallo");
+            assert_eq!(st[4]["big"], "56");
             assert_eq!(st[0]["volume"], 40);
             assert_eq!(st[1]["track"], "Lied");
             assert_eq!(st[2]["until"], 123);

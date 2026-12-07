@@ -4,6 +4,7 @@
 
 mod board;
 mod call;
+mod card;
 mod config;
 mod dsp;
 mod home;

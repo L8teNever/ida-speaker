@@ -355,3 +355,50 @@ async fn timer_klingelt_ueber_das_board() {
         assert!(room.playing(), "keine Ansage nach {msg}");
     }
 }
+
+#[tokio::test]
+async fn station_bekommt_antwort_karte() {
+    let (ida, _tickets) = fake_ida().await;
+    let (_hub, addr) = server(ida).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/board"))
+        .await
+        .unwrap();
+    let hello = json!({ "type": "hello", "id": "AA:BB:CC:07", "name": "Büro", "version": "test", "screen": true });
+    ws.send(Message::text(hello.to_string())).await.unwrap();
+    ws.send(Message::text(r#"{"type":"wake"}"#)).await.unwrap();
+    let (mut sink, mut stream) = ws.split();
+    let mic = tokio::spawn(async move {
+        for _ in 0..400 {
+            if sink.send(Message::binary(vec![0u8; 640])).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        sink
+    });
+    let mut talk = Vec::new();
+    let end = Instant::now() + Duration::from_secs(8);
+    while let Ok(Some(Ok(m))) = tokio::time::timeout_at(end.into(), stream.next()).await {
+        let Message::Text(t) = m else { continue };
+        let v: Value = serde_json::from_str(&t).unwrap();
+        if v["type"] == "talk" {
+            let done = v["end"] == true;
+            talk.push(v);
+            if done {
+                break;
+            }
+        }
+    }
+    mic.abort();
+    assert_eq!(
+        talk.first().map(|v| v["start"] == true),
+        Some(true),
+        "{talk:?}"
+    );
+    assert!(talk.iter().any(|v| v["answer"] == "Hallo"), "{talk:?}");
+    assert_eq!(
+        talk.last().map(|v| v["end"] == true),
+        Some(true),
+        "{talk:?}"
+    );
+}

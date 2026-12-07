@@ -2,6 +2,7 @@
 //! Mikrofon des Boards hochschicken (PCM 16 kHz) und Stellas Stimme (PCM 24 kHz) zum Board bringen.
 //! Dasselbe Protokoll wie beim Pi-Lautsprecher.
 
+use crate::card;
 use crate::config::Settings;
 use crate::dsp::Downsampler;
 use crate::room::{CallPhase, Hub, RATE, Room, now_ms};
@@ -291,6 +292,9 @@ pub async fn run(hub: Arc<Hub>, room: Arc<Room>, mut cmds: mpsc::UnboundedReceiv
         };
         room.set_mic(None);
         room.set_call_phase(CallPhase::Idle);
+        if room.has_screen.load(Ordering::Relaxed) {
+            room.send_json(card::end());
+        }
         {
             let mut i = room.info.lock().unwrap();
             i.last_result = format!("{source}: {result}");
@@ -343,6 +347,12 @@ async fn talk(
     let (mut tx, mut rx) = ws.split();
     room.set_call_phase(CallPhase::Active);
     room.info.lock().unwrap().texts.clear();
+    // Antwort-Karte auf dem Display der Station
+    let screen = room.has_screen.load(Ordering::Relaxed);
+    let mut shown = card::Talk::default();
+    if screen {
+        room.send_json(card::start());
+    }
     room.log("Gespräch verbunden");
 
     let started = Instant::now();
@@ -401,6 +411,7 @@ async fn talk(
                                     _ => {}
                                 }
                                 room.said(&m.who, &m.text);
+                                shown.add(&m.who, &m.text, Instant::now());
                                 last_activity = Instant::now();
                             }
                             "tool" => {
@@ -408,7 +419,7 @@ async fn talk(
                                 tool_since = m.running.then(Instant::now);
                                 last_activity = Instant::now();
                             }
-                            "interrupted" => { carry = None; down.reset(); room.clear_playback(); }
+                            "interrupted" => { carry = None; down.reset(); room.clear_playback(); shown.interrupted(); }
                             "timer" => match m.action.as_str() {
                                 "set" if m.due > 0 => timers::set(hub, room, &m.label, m.due, m.alarm),
                                 "cancel" => {
@@ -434,6 +445,16 @@ async fn talk(
                                     None => format!("Musik: unbekannter Befehl {}", m.action),
                                 };
                                 room.log(msg);
+                            }
+                            "card" => {
+                                if let Some(c) = card::card(&t).filter(|_| screen) {
+                                    // erst die Mitschrift: sonst räumt der neue Zug die Karte gleich wieder weg
+                                    if let Some(v) = shown.take() {
+                                        room.send_json(v);
+                                    }
+                                    room.send_json(c);
+                                    room.log("Display: Karte (von IDA)");
+                                }
                             }
                             "display" => {
                                 if !room.has_screen.load(Ordering::Relaxed) {
@@ -479,6 +500,10 @@ async fn talk(
                 }
             }
             _ = tick.tick() => {
+                // gesammelt alle 250 ms: die Mitschrift kommt in vielen kleinen Stücken
+                if let Some(v) = shown.take().filter(|_| screen) {
+                    room.send_json(v);
+                }
                 if !room.connected() {
                     outcome = "Board getrennt".into();
                     board_gone = true;

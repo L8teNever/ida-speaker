@@ -3,6 +3,7 @@
 //! Uhr im Stil von Android (Material 3 Expressive): Google Sans Flex, gerundet und kräftig, weiß auf Schwarz.
 //! Die Schriften sind feste Ausschnitte der variablen Schrift (assets/, Lizenz OFL in GoogleSansFlex-OFL.txt).
 
+use crate::card::Card;
 use crate::weather::{Icon, Now, Slot};
 use std::f32::consts::PI;
 
@@ -679,6 +680,116 @@ impl Renderer {
         true
     }
 
+    /// Text, wie ihn die Schrift zeigen kann: ohne Markdown und ohne Zeichen, die ihr fehlen (z. B. Emojis)
+    fn clean(&self, s: &str) -> String {
+        let s: String = s
+            .chars()
+            .filter(|c| !matches!(c, '*' | '`' | '#' | '_'))
+            .map(|c| match c {
+                c if c.is_whitespace() => ' ',
+                c if self.media_font.lookup_glyph_index(c) != 0 => c,
+                '„' | '“' | '”' => '"',
+                '‚' | '‘' | '’' => '\'',
+                '–' | '—' | '−' => '-',
+                _ => '\u{0}',
+            })
+            .filter(|&c| c != '\u{0}')
+            .collect();
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Antwort-Karte: oben klein, was verstanden wurde; darunter groß die Antwort, so groß wie sie passt.
+    /// Mit `title`/`big`/`lines` stattdessen die Karte aus IDAs Werkzeug. Liefert true bei Änderung.
+    pub fn set_card(&mut self, c: &Card) -> bool {
+        let key = format!("card|{}|{}|{}|{}|{}|{:?}", c.heard, c.answer, c.waiting, c.title, c.big, c.lines);
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let (w, h) = (self.w as f32, self.h as f32);
+        let m = GLOW + 16.0;
+        let avail = w - 2.0 * m;
+        let heard = self.clean(&c.heard);
+        let answer = self.clean(&c.answer);
+        let (title, big) = (self.clean(&c.title), self.clean(&c.big));
+        let lines: Vec<String> = c.lines.iter().map(|l| self.clean(l)).filter(|l| !l.is_empty()).collect();
+
+        // nur gehört (er redet noch, oder es ist ein Befehl): groß in die Mitte
+        if !c.rich() && answer.is_empty() && !c.waiting {
+            self.paragraph(&heard, &[44.0, 36.0, 30.0], m, h - m, 0xdddddd);
+            return true;
+        }
+        let mut top = m;
+        if !heard.is_empty() {
+            // die letzte Zeile der Frage reicht
+            let q = self.wrap(&heard, 24.0, avail);
+            let q = if q.len() > 1 { format!("… {}", q[q.len() - 1]) } else { heard.clone() };
+            self.text(&q, 24.0, w / 2.0, m + 18.0, 0x8a8a8a, 1, avail);
+            top += 40.0;
+        }
+        let bottom = h - m;
+        if c.rich() {
+            if !title.is_empty() {
+                self.text(&title, 32.0, w / 2.0, top + 30.0, 0x00e5e5, 1, avail);
+                top += 48.0;
+            }
+            // Liste unten, der große Wert bekommt den Rest
+            let row = 38.0;
+            let list_h = lines.len() as f32 * row;
+            if !big.is_empty() {
+                let room = (bottom - top - list_h).max(60.0);
+                let mut px = (room * 0.8).min(if lines.is_empty() { 150.0 } else { 100.0 });
+                let width: f32 = big.chars().map(|ch| self.media_font.metrics(ch, px).advance_width).sum();
+                if width > avail {
+                    px = (px * avail / width).max(36.0);
+                }
+                self.text(&big, px, w / 2.0, top + room / 2.0 + px * 0.35, 0xffffff, 1, avail);
+                top += room;
+            } else {
+                top += ((bottom - top - list_h) / 2.0).max(0.0);
+            }
+            for l in &lines {
+                if top + row > bottom + 6.0 {
+                    break;
+                }
+                self.text(l, 28.0, w / 2.0, top + 28.0, 0xdddddd, 1, avail);
+                top += row;
+            }
+        } else if c.waiting && answer.is_empty() {
+            self.paragraph("Ich schaue nach …", &[40.0], top, bottom, 0x8a8a8a);
+        } else {
+            self.paragraph(&answer, &[56.0, 46.0, 38.0, 32.0, 28.0], top, bottom, 0xffffff);
+        }
+        true
+    }
+
+    /// Absatz mittig zwischen `top` und `bottom`: die größte Schrift, mit der er ganz passt; sonst das Ende
+    /// (die Antwort läuft mit, während IDA spricht).
+    fn paragraph(&mut self, s: &str, sizes: &[f32], top: f32, bottom: f32, color: u32) {
+        let w = self.w as f32;
+        let avail = w - 2.0 * (GLOW + 16.0);
+        let room = bottom - top;
+        let mut px = sizes[0];
+        let mut lines = Vec::new();
+        for &size in sizes {
+            px = size;
+            lines = self.wrap(s, size, avail);
+            if lines.len() as f32 * size * 1.3 <= room {
+                break;
+            }
+        }
+        let lh = px * 1.3;
+        let fit = ((room / lh) as usize).max(1);
+        let skip = lines.len().saturating_sub(fit);
+        let shown = &lines[skip..];
+        let start = top + (room - shown.len() as f32 * lh).max(0.0) / 2.0;
+        for (i, l) in shown.iter().enumerate() {
+            let l = if i == 0 && skip > 0 { format!("… {l}") } else { l.clone() };
+            self.text(&l, px, w / 2.0, start + i as f32 * lh + px, color, 1, avail);
+        }
+    }
+
     /// Kalender-Seite: sieben Zeilen, heute hervorgehoben. Liefert true bei Änderung.
     pub fn set_week(&mut self, v: &WeekView) -> bool {
         let key = format!("week|{}|{:?}|{}", v.title, v.rows, v.status);
@@ -1255,6 +1366,31 @@ pub fn local_hhmm() -> (String, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antwort_karten() {
+        let mut r = Renderer::new(800, 480);
+        let q = |heard: &str, answer: &str| Card { heard: heard.into(), answer: answer.into(), ..Card::default() };
+        let long = "Heute hast du erst um 9:30 Uhr Unterricht, weil Mathe ausfällt. Danach kommen Englisch und zwei Stunden Technik in Raum 204. 🎉 ".repeat(4);
+        let cases = [
+            ("heard", q("Wie viel ist siebzehn mal dreiundzwanzig", "")),
+            ("answer", q("Wann fängt morgen die Schule an?", "Morgen um **9:30 Uhr**, Mathe fällt aus – „schlaf aus“.")),
+            ("long", q("Was steht heute an?", &long)),
+            ("waiting", Card { heard: "Was sind meine Hausaufgaben?".into(), waiting: true, ..Card::default() }),
+            ("big", Card { heard: "Was ist 17 mal 23?".into(), title: "17 × 23".into(), big: "391".into(), ..Card::default() }),
+            ("list", Card { heard: "Was brauche ich für Pfannkuchen?".into(), title: "Pfannkuchen".into(), lines: ["250 g Mehl", "3 Eier", "½ l Milch", "1 Prise Salz", "1 EL Zucker", "Butter"].map(String::from).to_vec(), ..Card::default() }),
+            ("hours", Card { heard: "Wann hat der Bäcker offen?".into(), title: "Bäcker".into(), big: "6:00 – 18:30".into(), lines: vec!["Samstag 7:00 – 13:00".into()], ..Card::default() }),
+        ];
+        for (name, c) in &cases {
+            assert!(r.set_card(c));
+            assert!(!r.set_card(c), "gleiches Bild: nicht neu zeichnen");
+            assert!(r.buf.iter().any(|&p| p != 0));
+            if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                dump(&r, &format!("{dir}/card-{name}.ppm"));
+            }
+        }
+        assert_eq!(r.clean("**Hallo** 🎉  du"), "Hallo du");
+    }
 
     /// Schreibt Beispielbilder als PPM nach $PI_PREVIEW_DIR (zum Ansehen), prüft sonst nur, dass nichts abstürzt.
     #[test]
