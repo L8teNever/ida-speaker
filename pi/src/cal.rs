@@ -105,11 +105,19 @@ pub fn time_label(e: &Event) -> String {
     if e.all_day { "ganztägig".into() } else { format!("{}–{}", hhmm(&e.start), hhmm(&e.end)) }
 }
 
+/// Schulstunden in der Übersicht nur mit dem Kürzel: „Schule: AT (Angewandte Technik)“ → „AT“
+fn brief(title: &str) -> &str {
+    match title.strip_prefix("Schule: ") {
+        Some(t) => t.split_once(" (").map_or(t, |(short, _)| short),
+        None => title,
+    }
+}
+
 /// Eine Zeile der Wochenübersicht: alle Termine des Tages hintereinander
 pub fn summary(events: &[Event], day: &str) -> String {
     day_events(events, day)
         .iter()
-        .map(|e| if e.all_day { e.title.clone() } else { format!("{} {}", hhmm(&e.start), e.title) })
+        .map(|e| if e.all_day { brief(&e.title).to_string() } else { format!("{} {}", hhmm(&e.start), brief(&e.title)) })
         .collect::<Vec<_>>()
         .join("  ·  ")
 }
@@ -182,6 +190,8 @@ mod tests {
         assert_eq!(summary(&ev, "2026-12-08"), "Ferien");
         assert_eq!(summary(&ev, "2026-12-09"), "", "Ende ausschließlich");
         assert_eq!(time_label(&ev[0]), "09:55–11:25");
+        assert_eq!(brief("Schule: AT (Angewandte Technik)"), "AT");
+        assert_eq!(brief("Essen (Ludwigsburg)"), "Essen (Ludwigsburg)");
     }
 
     #[test]

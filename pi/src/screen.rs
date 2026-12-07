@@ -381,7 +381,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         // Große, kräftige, gerundete Ziffern; Breite passt immer in die Fläche innerhalb des Leuchtens
         let w = self.w as f32;
         let avail = w - 2.0 * (GLOW + 24.0);
@@ -400,20 +400,10 @@ impl Renderer {
         true
     }
 
-    /// Mittelfläche löschen (das Leuchtband bleibt unberührt). Kam vorher das Menü (zeichnet bis an den Rand),
-    /// wird alles gelöscht, sonst bleiben Reste davon um die Uhr stehen; das Leuchtband zeichnet main danach neu.
-    fn clear_middle(&mut self) {
-        if self.from_menu {
-            self.from_menu = false;
-            self.buf.fill(0);
-            return;
-        }
-        let m = GLOW as usize + 6;
-        for y in m..self.h - m {
-            for x in m..self.w - m {
-                self.buf[y * self.w + x] = 0;
-            }
-        }
+    /// Bild vor dem Neuzeichnen löschen. Die Seiten nutzen das ganze Display, das Leuchtband legt sich später darüber.
+    fn clear_page(&mut self) {
+        self.from_menu = false;
+        self.buf.fill(0);
     }
 
     /// Display aus: alles schwarz. Liefert true, wenn es vorher etwas zeigte.
@@ -563,7 +553,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let l = layout(self.w, self.h);
         match v.cover {
             Some(c) => self.draw_cover(c, l.cover_x, l.cover_y, l.cover, 20.0),
@@ -638,7 +628,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let (w, h) = (self.w as f32, self.h as f32);
         let m = GLOW + 24.0;
         let avail = w - 2.0 * m;
@@ -706,7 +696,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let (w, h) = (self.w as f32, self.h as f32);
         let m = GLOW + 16.0;
         let avail = w - 2.0 * m;
@@ -797,7 +787,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let w = self.w as f32;
         for (i, (x, y, bw, bh)) in week_arrows(self.w).into_iter().enumerate() {
             self.fill_rrect(x, y, bw, bh, 14.0, 0x262626);
@@ -810,8 +800,8 @@ impl Renderer {
             let y = WEEK_TOP + i as f32 * row;
             self.fill_rrect(30.0, y + 2.0, w - 60.0, row - 4.0, 10.0, if *today { 0x1d3557 } else { 0x161616 });
             let base = y + row / 2.0 + 7.0;
-            self.text(day, 20.0, 44.0, base, if *today { 0xffffff } else { 0x9a9a9a }, 0, 90.0);
-            self.text(text, 19.0, 140.0, base, 0xdddddd, 0, w - 184.0);
+            self.text(day, 22.0, 44.0, base, if *today { 0xffffff } else { 0x9a9a9a }, 0, 90.0);
+            self.text(text, 22.0, 140.0, base, 0xdddddd, 0, w - 184.0);
         }
         if !v.status.is_empty() {
             self.text(v.status, 18.0, w / 2.0, self.h as f32 - 52.0, 0xffd166, 1, w - 260.0);
@@ -826,7 +816,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let w = self.w as f32;
         for (i, (x, y, bw, bh)) in home_buttons().into_iter().enumerate() {
             self.fill_rrect(x, y, bw, bh, 14.0, 0x262626);
@@ -909,7 +899,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let (w, h) = (self.w as f32, self.h as f32);
         let m = GLOW + 24.0;
         let mut px = h * 0.44;
@@ -937,7 +927,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let w = self.w as f32;
         let Some(n) = v.now else {
             self.text(v.status, 26.0, w / 2.0, self.h as f32 / 2.0, 0x8a8a8a, 1, w - 80.0);
@@ -998,7 +988,7 @@ impl Renderer {
             return false;
         }
         self.key = key;
-        self.clear_middle();
+        self.clear_page();
         let (w, h) = (self.w as f32, self.h as f32);
         let m = GLOW + 24.0;
         self.text(&format!("Timer · {clock}"), 26.0, w / 2.0, m + 18.0, 0x8a8a8a, 1, w - 2.0 * m);
@@ -1024,28 +1014,27 @@ impl Renderer {
     }
 
     /// Seiten nebeneinander ins Bild setzen: `pos` = welche Seite (0 = erste; 0.5 = halb zwischen erster und zweiter).
-    /// Kopiert nur die Mittelfläche (innerhalb des Leuchtbands) und löscht vorher alles, also auch Reste vom Menü.
+    /// Kopiert die ganze Seite und löscht vorher alles, also auch Reste vom Menü.
     /// Leuchtband (`glow`) und Punkte (`dots`) kommen danach.
     pub fn compose(&mut self, pages: &[&Renderer], pos: f32) {
         self.buf.fill(0);
         self.from_menu = false;
         self.key = "pages".into();
         let (w, h) = (self.w, self.h);
-        let m = GLOW as usize + 6;
         for (i, p) in pages.iter().enumerate() {
             if p.w != w || p.h != h {
                 continue;
             }
             // Seite i beginnt um `shift` Pixel versetzt (nach rechts positiv)
             let shift = ((i as f32 - pos) * w as f32).round() as i64;
-            let lo = (m as i64).max(m as i64 + shift);
-            let hi = ((w - m) as i64).min((w - m) as i64 + shift);
+            let lo = shift.max(0);
+            let hi = (w as i64).min(w as i64 + shift);
             if lo >= hi {
                 continue;
             }
             let (lo, hi) = (lo as usize, hi as usize);
             let (slo, shi) = ((lo as i64 - shift) as usize, (hi as i64 - shift) as usize);
-            for y in m..h - m {
+            for y in 0..h {
                 let row = y * w;
                 self.buf[row + lo..row + hi].copy_from_slice(&p.buf[row + slo..row + shi]);
             }
@@ -1159,7 +1148,6 @@ impl Renderer {
         };
         let think_pos = (t % 1100) as f32 / 1100.0;
         let conn_pos = (t % 1400) as f32 / 1400.0;
-        let w = self.w;
         for &(i, a, ang) in &self.band {
             let ang = ang as f32 / 65535.0;
             let v = match kind {
@@ -1180,9 +1168,10 @@ impl Renderer {
                 _ => uniform,
             };
             let k = v * lvl * (a as f32 / 255.0);
-            let (r, g, b) = ((col.0 * k) as u32, (col.1 * k) as u32, (col.2 * k) as u32);
-            let _ = w;
-            self.buf[i as usize] = r << 16 | g << 8 | b;
+            // über den Inhalt legen (die Seiten gehen bis an den Rand), nicht ersetzen
+            let p = &mut self.buf[i as usize];
+            let mix = |sh: u32, c: f32| (((*p >> sh) & 0xff) as f32 * (1.0 - k) + c * k) as u32;
+            *p = mix(16, col.0) << 16 | mix(8, col.1) << 8 | mix(0, col.2);
         }
     }
 }
@@ -1489,21 +1478,48 @@ mod tests {
             }
         }
         assert!(!out.buf.contains(&0x123456), "nichts vom alten Bild übrig");
-        // ruhig auf Seite 1: Mitte genau wie die Timer-Seite
+        // ruhig auf Seite 1: genau die Timer-Seite, bis an den Rand
         out.compose(&[&clock, &timer, &media], 1.0);
-        let m = GLOW as usize + 6;
-        for y in (m..h - m).step_by(7) {
-            for x in (m..w - m).step_by(5) {
-                assert_eq!(out.buf[y * w + x], timer.buf[y * w + x]);
-            }
-        }
+        assert!(out.buf == timer.buf);
         // halb gewischt: Uhr um eine halbe Breite nach links verschoben
         out.compose(&[&clock, &timer, &media], 0.5);
-        for y in (m..h - m).step_by(7) {
-            for x in (w / 2 + m..w - m).step_by(5) {
+        for y in (0..h).step_by(7) {
+            for x in (w / 2..w).step_by(5) {
                 assert_eq!(out.buf[y * w + x - w / 2], clock.buf[y * w + x]);
             }
         }
+    }
+
+    /// Die vollen Seiten so, wie sie am Display ankommen: nichts abgeschnitten, auch wenn der Rand leuchtet
+    #[test]
+    fn seiten_bis_an_den_rand() {
+        let (w, h) = (800, 480);
+        let mut week = Renderer::new(w, h);
+        let rows: Vec<(String, String, bool)> = ["Mo 7", "Di 8", "Mi 9", "Do 10", "Fr 11", "Sa 12", "So 13"]
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.to_string(), if i < 5 { "08:00 TPh  ·  09:55 M  ·  11:40 AT  ·  14:00 D".into() } else { String::new() }, i == 0))
+            .collect();
+        week.set_week(&WeekView { title: "7. Dez – 13. Dez", rows: &rows, status: "" });
+        let mut home = Renderer::new(w, h);
+        let tiles: Vec<(String, String, bool)> = (0..9).map(|i| (format!("Lampe {i}"), "An · 60 %".into(), i % 2 == 0)).collect();
+        home.set_home(&HomeView { tiles: &tiles, status: "" });
+        let mut out = Renderer::new(w, h);
+        for (name, page) in [("woche", &week), ("home", &home)] {
+            for (mode_name, mode) in [("ruhig", Mode::Idle), ("hoert", Mode::Speech)] {
+                out.compose(&[page], 0.0);
+                out.glow(mode, 0, 100, None);
+                out.dots(7, 5.0);
+                if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                    dump(&out, &format!("{dir}/rand-{name}-{mode_name}.ppm"));
+                }
+            }
+        }
+        out.compose(&[&week], 0.0);
+        out.glow(Mode::Idle, 0, 100, None);
+        assert!(out.buf == week.buf, "ruhig: genau die Seite");
+        assert_ne!(out.buf[100 * w + 34], 0, "Zeile links außen sichtbar");
+        assert_ne!(out.buf[100 * w + 766], 0, "Zeile rechts außen sichtbar");
     }
 
     /// Lautstärke-Anzeige über der Uhr: halb eingeblendet, ganz, leise/stumm; nachher wieder volle Deckkraft
