@@ -55,7 +55,7 @@ pub trait Io: Send + Sync + 'static {
 
 /// Nachrichten, die nur die Station (Display) angehen
 fn is_station_msg(v: &Value) -> bool {
-    matches!(v["type"].as_str(), Some("media" | "display" | "library"))
+    matches!(v["type"].as_str(), Some("media" | "display" | "library" | "calendar" | "home"))
 }
 
 /// Nachrichten ans Board, die die Station mitliest (Lautstärke für die Anzeige oben); gehen trotzdem ans Board

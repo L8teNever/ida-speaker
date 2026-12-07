@@ -6,6 +6,7 @@ mod board;
 mod call;
 mod config;
 mod dsp;
+mod home;
 mod mixer;
 mod night;
 mod room;

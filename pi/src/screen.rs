@@ -64,6 +64,46 @@ pub struct LyricsView<'a> {
     pub status: &'a str,
 }
 
+/// Wochenübersicht: Zeilen (Tag, Termine, ist heute)
+pub struct WeekView<'a> {
+    pub title: &'a str,
+    pub rows: &'a [(String, String, bool)],
+    /// Meldung unter der Überschrift (lädt, Fehler); leer = nichts
+    pub status: &'a str,
+}
+
+/// Was auf der Wochenseite angetippt wurde
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WeekHit {
+    Prev,
+    Next,
+    Day(usize),
+}
+
+const WEEK_TOP: f32 = 76.0;
+
+fn week_row(h: usize) -> f32 {
+    (h as f32 - WEEK_TOP - 52.0) / 7.0
+}
+
+/// Pfeile der Wochenseite: links oben, rechts neben der Lautstärke-Ecke: (x, y, Breite, Höhe)
+fn week_arrows(w: usize) -> [(f32, f32, f32, f32); 2] {
+    [(30.0, 20.0, 72.0, 48.0), (w as f32 - 190.0, 20.0, 72.0, 48.0)]
+}
+
+pub fn week_hit(w: usize, h: usize, x: f32, y: f32) -> Option<WeekHit> {
+    let [prev, next] = week_arrows(w);
+    let on = |(bx, by, bw, bh): (f32, f32, f32, f32)| x >= bx - 10.0 && x <= bx + bw + 10.0 && y >= by - 10.0 && y <= by + bh + 6.0;
+    if on(prev) {
+        return Some(WeekHit::Prev);
+    }
+    if on(next) {
+        return Some(WeekHit::Next);
+    }
+    let row = week_row(h);
+    (y >= WEEK_TOP && y < WEEK_TOP + 7.0 * row).then(|| WeekHit::Day(((y - WEEK_TOP) / row) as usize))
+}
+
 pub struct MediaView<'a> {
     pub track: &'a str,
     pub artist: &'a str,
@@ -591,6 +631,35 @@ impl Renderer {
         true
     }
 
+    /// Kalender-Seite: sieben Zeilen, heute hervorgehoben. Liefert true bei Änderung.
+    pub fn set_week(&mut self, v: &WeekView) -> bool {
+        let key = format!("week|{}|{:?}|{}", v.title, v.rows, v.status);
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_middle();
+        let w = self.w as f32;
+        for (i, (x, y, bw, bh)) in week_arrows(self.w).into_iter().enumerate() {
+            self.fill_rrect(x, y, bw, bh, 14.0, 0x262626);
+            self.text(if i == 0 { "‹" } else { "›" }, 34.0, x + bw / 2.0, y + bh / 2.0 + 11.0, 0xffffff, 1, bw);
+        }
+        let mid = (30.0 + 72.0 + w - 190.0) / 2.0;
+        self.text(v.title, 26.0, mid, 52.0, 0xffffff, 1, w - 330.0);
+        let row = week_row(self.h);
+        for (i, (day, text, today)) in v.rows.iter().enumerate() {
+            let y = WEEK_TOP + i as f32 * row;
+            self.fill_rrect(30.0, y + 2.0, w - 60.0, row - 4.0, 10.0, if *today { 0x1d3557 } else { 0x161616 });
+            let base = y + row / 2.0 + 7.0;
+            self.text(day, 20.0, 44.0, base, if *today { 0xffffff } else { 0x9a9a9a }, 0, 90.0);
+            self.text(text, 19.0, 140.0, base, 0xdddddd, 0, w - 184.0);
+        }
+        if !v.status.is_empty() {
+            self.text(v.status, 18.0, w / 2.0, self.h as f32 - 52.0, 0xffd166, 1, w - 260.0);
+        }
+        true
+    }
+
     /// Timer-Seite: oben „Timer“ und die Uhrzeit, groß die Restzeit, darunter ein Balken, der kürzer wird.
     /// `left`/`total` in Sekunden. Liefert true bei Änderung.
     pub fn set_timer(&mut self, left: u32, total: u32, clock: &str) -> bool {
@@ -944,6 +1013,16 @@ impl Backlight {
 }
 
 // ---- Zeit ----
+
+/// Heutiges Datum (Jahr, Monat, Tag) in der Ortszeit
+pub fn local_date() -> (i64, u32, u32) {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (tm.tm_year as i64 + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32)
+    }
+}
 
 pub fn local_hhmm() -> (String, u32) {
     unsafe {

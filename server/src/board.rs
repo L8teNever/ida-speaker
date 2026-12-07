@@ -70,6 +70,13 @@ struct FromBoard {
     q: String,
     #[serde(default)]
     uri: String,
+    // "calendar": Zeitraum (YYYY-MM-DD); "home": Prozentwert
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+    #[serde(default)]
+    value: Option<i64>,
 }
 
 async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
@@ -256,6 +263,24 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
             let (hub, room) = (hub.clone(), room.clone());
             tokio::spawn(async move {
                 let reply = crate::spotify::library(&hub, &room, &m.action, &m.id, &m.q).await;
+                room.send_json(reply);
+            });
+        }
+        // Kalender und Smart Home für die Station: calendar (from, to) und home (list, toggle, position)
+        "calendar" | "home" => {
+            if !room.has_screen.load(Ordering::Relaxed) {
+                return;
+            }
+            if m.kind == "home" && m.action != "list" {
+                room.log(format!("Display: {} {}", m.action, m.id));
+            }
+            let room = room.clone();
+            tokio::spawn(async move {
+                let reply = if m.kind == "calendar" {
+                    crate::home::calendar(&m.from, &m.to).await
+                } else {
+                    crate::home::home(&m.action, &m.id, m.value).await
+                };
                 room.send_json(reply);
             });
         }

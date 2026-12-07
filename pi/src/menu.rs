@@ -74,6 +74,8 @@ pub enum LibView {
     /// Lieder dieser Playlist
     Tracks(LibItem),
     Search,
+    /// Termine eines Tages (Überschrift), aus dem Kalender
+    Day(String),
 }
 
 /// Playlist-Bildschirm (von der Spotify-Seite aus): Playlists, ihre Lieder, Suche
@@ -240,6 +242,14 @@ impl Menu {
         m
     }
 
+    /// Tagesansicht des Kalenders
+    pub fn day(title: String, items: Vec<LibItem>, now: Instant) -> Menu {
+        let mut m = Menu::library(now);
+        m.lib.view = LibView::Day(title);
+        m.lib.set_items(items);
+        m
+    }
+
     /// Liste scrollen: Finger ist `dy` Pixel nach unten gewandert (die Liste folgt)
     pub fn scroll(&mut self, dy: f32, h: usize, now: Instant) {
         self.last = now;
@@ -274,7 +284,7 @@ impl Menu {
             Btn::Close => return Action::Close,
             Btn::Back => {
                 if self.page == Page::Library {
-                    if self.lib.view == LibView::Playlists {
+                    if matches!(self.lib.view, LibView::Playlists | LibView::Day(_)) {
                         return Action::Close;
                     }
                     // aus Liedern oder Suche zurück zu den Playlists (ohne neu zu laden)
@@ -299,6 +309,9 @@ impl Menu {
             }
             Btn::LibItem(i) => {
                 let Some(it) = self.lib.items.get(i).cloned() else { return Action::None };
+                if it.kind == "event" {
+                    return Action::None;
+                }
                 if it.kind == "playlist" {
                     self.lib.view = LibView::Tracks(it.clone());
                     self.lib.items.clear();
@@ -488,7 +501,7 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((top_btn(M), Btn::Back));
             match &m.lib.view {
                 LibView::Tracks(p) if !p.uri.is_empty() => v.push((top_btn(w - M - 150.0), Btn::LibPlayAll)),
-                LibView::Tracks(_) => {}
+                LibView::Tracks(_) | LibView::Day(_) => {}
                 _ => v.push((top_btn(w - M - 150.0), Btn::LibSearch)),
             }
             for i in 0..m.lib.items.len() {
@@ -589,7 +602,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         } else if m.lib.loading {
             Some(("Lade …", GRAY))
         } else if m.lib.items.is_empty() {
-            Some(("Nichts gefunden", GRAY))
+            Some((if matches!(m.lib.view, LibView::Day(_)) { "Keine Termine" } else { "Nichts gefunden" }, GRAY))
         } else {
             None
         };
@@ -608,6 +621,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
             LibView::Playlists => "Playlists".into(),
             LibView::Tracks(p) => p.name.clone(),
             LibView::Search => "Suche".into(),
+            LibView::Day(t) => t.clone(),
         },
         Page::Keyboard(Purpose::Search) => "Suche in Spotify".into(),
     };

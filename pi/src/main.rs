@@ -3,6 +3,7 @@
 //! Display mit dem echten Zustand des LED-Rings (kommt ab Firmware 0.5 per USB vom Board).
 
 mod board;
+mod cal;
 mod gateway;
 mod lyrics;
 mod menu;
@@ -56,6 +57,8 @@ struct Inner {
     media: Option<Media>,
     /// Songtext zum aktuellen Lied (wird nachgeladen)
     lyrics: lyrics::Lookup,
+    /// Wochenübersicht aus dem Kalender
+    cal: cal::Cal,
     /// Cover zum aktuellen Lied (wird nachgeladen)
     cover: Option<Arc<screen::Cover>>,
     /// Nachts: Display an bis (nach Antippen)
@@ -203,6 +206,7 @@ fn on_station_msg(app: &App, v: &Value) {
                 m.lib.apply(v);
             }
         }
+        Some("calendar") => app.lock().unwrap().cal.apply(v, now),
         Some("display") => {
             let until = v["until"].as_u64().unwrap_or(0);
             let mut a = app.lock().unwrap();
@@ -306,6 +310,26 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         usb::send_up(&json!({"type": "button", "action": action}));
         return menu::Action::None;
     }
+    if a.pager.resting_on(pages::PageId::Calendar, now) {
+        let today = today_days();
+        match screen::week_hit(w, h, tap.x, tap.y) {
+            Some(screen::WeekHit::Prev) => a.cal.week = (a.cal.week - 1).max(-52),
+            Some(screen::WeekHit::Next) => a.cal.week = (a.cal.week + 1).min(52),
+            Some(screen::WeekHit::Day(i)) => {
+                let day = cal::monday(today, a.cal.week) + i as i64;
+                let items = cal::day_events(&a.cal.events, &cal::iso(day))
+                    .into_iter()
+                    .map(|e| {
+                        let sub = if e.location.is_empty() { cal::time_label(e) } else { format!("{} · {}", cal::time_label(e), e.location) };
+                        menu::LibItem { name: e.title.clone(), sub, uri: String::new(), id: String::new(), kind: "event".into() }
+                    })
+                    .collect();
+                a.menu = Some(menu::Menu::day(format!("{}, {}", cal::WEEKDAYS[i.min(6)], cal::short(day)), items, now));
+            }
+            None => {}
+        }
+        return menu::Action::None;
+    }
     if !a.pager.resting_on(pages::PageId::Media, now) {
         return menu::Action::None;
     }
@@ -339,6 +363,12 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     tracing::info!("Display: {action}");
     usb::send_up(&json!({"type": "media", "action": action}));
     menu::Action::None
+}
+
+/// Heute als Tageszahl (für den Kalender)
+fn today_days() -> i64 {
+    let (y, m, d) = screen::local_date();
+    cal::days_from_civil(y, m, d)
 }
 
 /// Meldung ins offene Menü schreiben
@@ -584,6 +614,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_timer = screen::Renderer::new(fb.w, fb.h);
         let mut page_media = screen::Renderer::new(fb.w, fb.h);
         let mut page_lyrics = screen::Renderer::new(fb.w, fb.h);
+        let mut page_week = screen::Renderer::new(fb.w, fb.h);
         let mut backlight = screen::Backlight::find();
         if let Some(v) = std::fs::read_to_string(BRIGHT_FILE).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
             menu::BRIGHT.store(v.clamp(10, 100), std::sync::atomic::Ordering::Relaxed);
@@ -711,6 +742,27 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 // nichts läuft: Spotify-Seite zum Starten (Play oder Playlists)
                 dirty |= page_media.set_media(&screen::MediaView { track: "", artist: "Play oder Playlists", playing: false, position_ms: 0, duration_ms: 0, cover: None, clock: &hhmm });
             }
+            // Kalender: neu fragen, wenn die Seite zu sehen ist
+            {
+                let today = today_days();
+                let (ask, view) = {
+                    let mut a = app.lock().unwrap();
+                    let ask = if a.pager.cur == pages::PageId::Calendar { a.cal.request(today, now) } else { None };
+                    (ask, a.cal.clone())
+                };
+                if let Some(q) = ask {
+                    usb::send_up(&q);
+                }
+                let mon = cal::monday(today, view.week);
+                let rows: Vec<(String, String, bool)> = (0..7)
+                    .map(|i| {
+                        let day = mon + i as i64;
+                        (format!("{} {}", &cal::WEEKDAYS[i][..2], cal::civil_from_days(day).2), cal::summary(&view.events, &cal::iso(day)), day == today)
+                    })
+                    .collect();
+                let status = if !view.error.is_empty() { view.error.as_str() } else if !view.loaded { "Lade Termine …" } else { "" };
+                dirty |= page_week.set_week(&screen::WeekView { title: &format!("{} – {}", cal::short(mon), cal::short(mon + 6)), rows: &rows, status });
+            }
             // Lautstärke-Anzeige: Balken gleitet zum neuen Wert
             // (ausgeblendet folgt er dem Wert, damit er beim Einblenden vom alten Stand losgleitet)
             hud_val = if vol_a > 0.0 && hud_shown { hud_val + (vol - hud_val) * 0.35 } else if vol_a > 0.0 { hud_val } else { vol };
@@ -724,6 +776,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         pages::PageId::Timer => &page_timer,
                         pages::PageId::Media => &page_media,
                         pages::PageId::Lyrics => &page_lyrics,
+                        pages::PageId::Calendar => &page_week,
                     })
                     .collect();
                 r.compose(&shown, pos);

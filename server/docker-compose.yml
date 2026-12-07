@@ -20,6 +20,12 @@ services:
       # Optional: füllt die Felder, solange sie auf der Website leer sind
       # - IDA_URL=http://192.168.178.3:8086
       # - IDA_DEVICE_KEY=
+      # Bildschirm der IDA Station: Kalender- und Smart-Home-Seite. Leer = Seiten zeigen „nicht eingerichtet“.
+      # Der Kalender liegt im Netz von IDA: dann den Dienst zusätzlich an dieses Netz hängen.
+      - KALENDER_URL=${KALENDER_URL:-}
+      - KALENDER_TOKEN=${KALENDER_TOKEN:-}
+      - HA_URL=${HA_URL:-}
+      - HA_TOKEN=${HA_TOKEN:-}
 
   # Spotify: jeder Raum als Gerät in der Spotify-App (nur amd64, Anmeldung in IDA unter Einstellungen → Lautsprecher)
   spotify:
