@@ -244,8 +244,13 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
                 return;
             }
             if m.action == "play" {
-                let ok = m.uri.starts_with("spotify:") && room.music(crate::spotify::Ctrl::Load(m.uri.clone()));
-                room.log(if ok { format!("Display: spielt {}", m.uri) } else { "Display: Spotify ist hier nicht verbunden".into() });
+                let ok = m.uri.starts_with("spotify:")
+                    && room.music(crate::spotify::Ctrl::Load(m.uri.clone()));
+                room.log(if ok {
+                    format!("Display: spielt {}", m.uri)
+                } else {
+                    "Display: Spotify ist hier nicht verbunden".into()
+                });
                 return;
             }
             let (hub, room) = (hub.clone(), room.clone());

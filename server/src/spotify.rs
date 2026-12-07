@@ -123,11 +123,28 @@ pub async fn library(hub: &Hub, room: &Room, action: &str, id: &str, q: &str) ->
     let (path, query): (String, Vec<(&str, String)>) = match action {
         "playlists" => ("/me/playlists".into(), vec![("limit", "50".into())]),
         "tracks" if id == "liked" => ("/me/tracks".into(), vec![("limit", "50".into())]),
-        "tracks" if !id.is_empty() => (format!("/playlists/{id}/tracks"), vec![("limit", "50".into())]),
-        "search" if !q.trim().is_empty() => ("/search".into(), vec![("q", q.trim().into()), ("type", "track,playlist".into()), ("limit", "10".into())]),
+        "tracks" if !id.is_empty() => (
+            format!("/playlists/{id}/tracks"),
+            vec![("limit", "50".into())],
+        ),
+        "search" if !q.trim().is_empty() => (
+            "/search".into(),
+            vec![
+                ("q", q.trim().into()),
+                ("type", "track,playlist".into()),
+                ("limit", "10".into()),
+            ],
+        ),
         _ => return fail("unbekannte Anfrage".into()),
     };
-    let res = match reqwest::Client::new().get(format!("https://api.spotify.com/v1{path}")).bearer_auth(&tok).query(&query).timeout(Duration::from_secs(10)).send().await {
+    let res = match reqwest::Client::new()
+        .get(format!("https://api.spotify.com/v1{path}"))
+        .bearer_auth(&tok)
+        .query(&query)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => return fail(format!("Spotify nicht erreichbar: {e}")),
     };
@@ -146,20 +163,39 @@ pub async fn library(hub: &Hub, room: &Room, action: &str, id: &str, q: &str) ->
 }
 
 fn artists(t: &serde_json::Value) -> String {
-    t["artists"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+    t["artists"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
 }
 
 fn track_item(t: &serde_json::Value) -> Option<serde_json::Value> {
     let (name, uri) = (t["name"].as_str()?, t["uri"].as_str()?);
-    Some(serde_json::json!({"name": name, "sub": artists(t), "uri": uri, "id": t["id"].as_str().unwrap_or(""), "kind": "track"}))
+    Some(
+        serde_json::json!({"name": name, "sub": artists(t), "uri": uri, "id": t["id"].as_str().unwrap_or(""), "kind": "track"}),
+    )
 }
 
 fn playlist_item(p: &serde_json::Value) -> Option<serde_json::Value> {
     let (name, uri) = (p["name"].as_str()?, p["uri"].as_str()?);
     // Spotify zählt die Lieder unter `tracks` oder (neuere Schnittstelle) `items`
-    let n = p["tracks"]["total"].as_u64().or_else(|| p["items"]["total"].as_u64());
-    let sub = n.map(|n| format!("{n} Titel")).unwrap_or_else(|| p["owner"]["display_name"].as_str().unwrap_or("").to_string());
-    Some(serde_json::json!({"name": name, "sub": sub, "uri": uri, "id": p["id"].as_str().unwrap_or(""), "kind": "playlist"}))
+    let n = p["tracks"]["total"]
+        .as_u64()
+        .or_else(|| p["items"]["total"].as_u64());
+    let sub = n.map(|n| format!("{n} Titel")).unwrap_or_else(|| {
+        p["owner"]["display_name"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    });
+    Some(
+        serde_json::json!({"name": name, "sub": sub, "uri": uri, "id": p["id"].as_str().unwrap_or(""), "kind": "playlist"}),
+    )
 }
 
 /// Antwort von Spotify in die Liste für die Station umbauen (title + items)
@@ -168,17 +204,31 @@ fn reply_items(action: &str, id: &str, body: &serde_json::Value) -> serde_json::
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
     match action {
         "playlists" => {
-            let mut items = vec![json!({"name": "Lieblingssongs", "sub": "Deine gespeicherten Lieder", "uri": "", "id": "liked", "kind": "playlist"})];
+            let mut items = vec![
+                json!({"name": "Lieblingssongs", "sub": "Deine gespeicherten Lieder", "uri": "", "id": "liked", "kind": "playlist"}),
+            ];
             items.extend(list(&body["items"]).iter().filter_map(playlist_item));
             json!({"title": "Deine Playlists", "items": items})
         }
         "tracks" => {
             // Eintrag heißt `track` (oder `item` in der neueren Schnittstelle); gelöschte Lieder sind null
-            let items: Vec<_> = list(&body["items"]).iter().filter_map(|i| track_item(if i["track"].is_object() { &i["track"] } else { &i["item"] })).collect();
+            let items: Vec<_> = list(&body["items"])
+                .iter()
+                .filter_map(|i| {
+                    track_item(if i["track"].is_object() {
+                        &i["track"]
+                    } else {
+                        &i["item"]
+                    })
+                })
+                .collect();
             json!({"title": if id == "liked" { "Lieblingssongs" } else { "Playlist" }, "items": items})
         }
         _ => {
-            let mut items: Vec<_> = list(&body["playlists"]["items"]).iter().filter_map(playlist_item).collect();
+            let mut items: Vec<_> = list(&body["playlists"]["items"])
+                .iter()
+                .filter_map(playlist_item)
+                .collect();
             items.extend(list(&body["tracks"]["items"]).iter().filter_map(track_item));
             json!({"title": "Suche", "items": items})
         }
@@ -402,7 +452,11 @@ mod tests {
         assert_eq!(r["items"][0]["id"], "liked", "Lieblingssongs zuerst");
         assert_eq!(r["items"][1]["sub"], "12 Titel");
         assert_eq!(r["items"][2]["sub"], "3 Titel");
-        assert_eq!(r["items"].as_array().unwrap().len(), 3, "null-Einträge fallen weg");
+        assert_eq!(
+            r["items"].as_array().unwrap().len(),
+            3,
+            "null-Einträge fallen weg"
+        );
         let tr = json!({"items": [{"track": {"name": "Lied", "uri": "spotify:track:t", "id": "t", "artists": [{"name": "A"}, {"name": "B"}]}}, {"track": null}, {"item": {"name": "Neu", "uri": "spotify:track:n", "artists": []}}]});
         let r = reply_items("tracks", "p1", &tr);
         assert_eq!(r["items"].as_array().unwrap().len(), 2);
