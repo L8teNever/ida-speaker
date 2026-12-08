@@ -110,6 +110,8 @@ struct Media {
     track: String,
     artist: String,
     cover: String,
+    /// woraus gerade gespielt wird (Playlist-URI), für die Markierung in der Playlist-Liste
+    context: String,
     duration_ms: u64,
     position_ms: u64,
     /// so viel Ton liegt noch im Server vor dem Board
@@ -161,6 +163,13 @@ fn volume_alpha(since: Duration) -> f32 {
     } else {
         1.0
     }
+}
+
+/// Lautstärke-Anzeige (wieder) zeigen: ist sie schon zu sehen, nur die Zeit verlängern, ohne neu hereinzugleiten
+/// (beim Ausblenden geht es von der aktuellen Deckkraft aus weich wieder hoch)
+fn show_volume(at: Option<Instant>, now: Instant) -> Instant {
+    let a = at.map(|t| volume_alpha(now.saturating_duration_since(t))).unwrap_or(0.0);
+    now.checked_sub(Duration::from_secs_f32(a * VOLUME_FADE_IN / 1000.0)).unwrap_or(now)
 }
 
 fn is_night(hour: u32) -> bool {
@@ -244,6 +253,7 @@ fn on_station_msg(app: &App, v: &Value) {
                 track: s("track"),
                 artist: s("artist"),
                 cover: s("cover"),
+                context: s("context"),
                 duration_ms: v["duration_ms"].as_u64().unwrap_or(0),
                 position_ms: v["position_ms"].as_u64().unwrap_or(0),
                 lag_ms: v["lag_ms"].as_u64().unwrap_or(200),
@@ -303,7 +313,7 @@ fn on_station_msg(app: &App, v: &Value) {
                 let mut a = app.lock().unwrap();
                 let val = val.min(100) as u32;
                 if t == "volume" {
-                    a.volume_at = Some(now); // kommt nur bei Änderung (Tasten, Ecken, IDA, Website)
+                    a.volume_at = Some(show_volume(a.volume_at, now)); // kommt nur bei Änderung (Tasten, Ecken, IDA, Website)
                 }
                 a.volume = Some(val);
             }
@@ -468,6 +478,10 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         if act == menu::Action::Close {
             a.menu = None;
         }
+        if act == menu::Action::SmartList {
+            smart_menu(&mut a);
+            return menu::Action::None;
+        }
         return act;
     }
     if menu::in_corner(h, tap.x, tap.y) {
@@ -475,15 +489,8 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         a.menu = Some(menu::Menu::new(now));
         return menu::Action::None;
     }
-    if let Some(dir) = menu::volume_corner(w, h, tap.x, tap.y) {
-        let action = if dir > 0 { "volume_up" } else { "volume_down" };
-        tracing::info!("Display: {action}");
-        // sofort anzeigen (wie der Server rechnet: ±10), die Bestätigung kommt gleich hinterher
-        if let Some(v) = a.volume {
-            a.volume = Some((v as i32 + 10 * dir).clamp(0, 100) as u32);
-            a.volume_at = Some(now);
-        }
-        usb::send_up(&json!({"type": "button", "action": action}));
+    if let Some(dir) = volume_dir(&a, tap, w, h, now) {
+        volume_step(&mut a, dir, now);
         return menu::Action::None;
     }
     if a.pager.resting_on(pages::PageId::Calendar, now) {
@@ -537,17 +544,9 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
         return menu::Action::None;
     }
     if a.pager.resting_on(pages::PageId::Home, now) {
-        match screen::home_hit(w, h, tap.x, tap.y, a.smart.favorites.len()) {
-            Some(hit @ (screen::HomeHit::All | screen::HomeHit::Order)) => {
-                let view = if hit == screen::HomeHit::All { menu::LibView::Devices } else { menu::LibView::Order };
-                a.menu = Some(menu::Menu::smart(view, now));
-                smart_menu(&mut a);
-            }
-            Some(screen::HomeHit::Tile(i)) => {
-                let id = a.smart.favorites[i].id.clone();
-                return menu::Action::HomeToggle(id);
-            }
-            None => {}
+        if let Some(i) = screen::home_hit(w, h, tap.x, tap.y, a.smart.favorites.len()) {
+            let id = a.smart.favorites[i].id.clone();
+            return menu::Action::HomeToggle(id);
         }
         return menu::Action::None;
     }
@@ -584,6 +583,53 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
     tracing::info!("Display: {action}");
     usb::send_up(&json!({"type": "media", "action": action}));
     menu::Action::None
+}
+
+/// Liegt das auf einer Lautstärke-Ecke? `Some(+1)` lauter, `Some(-1)` leiser. In der Kopfzeile mit Knöpfen
+/// (Kalender, Aufgaben) gehört oben rechts der Seite.
+fn volume_dir(a: &Inner, tap: touch::Tap, w: usize, h: usize, now: Instant) -> Option<i32> {
+    let head = screen::in_head(tap.y) && [pages::PageId::Calendar, pages::PageId::Tasks].iter().any(|&p| a.pager.resting_on(p, now));
+    menu::volume_corner(w, h, tap.x, tap.y).filter(|_| !head)
+}
+
+/// Ein Schritt lauter oder leiser: sofort anzeigen (wie der Server rechnet: ±10), die Bestätigung kommt hinterher
+fn volume_step(a: &mut Inner, dir: i32, now: Instant) {
+    let action = if dir > 0 { "volume_up" } else { "volume_down" };
+    tracing::info!("Display: {action}");
+    if let Some(v) = a.volume {
+        a.volume = Some((v as i32 + 10 * dir).clamp(0, 100) as u32);
+        a.volume_at = Some(show_volume(a.volume_at, now));
+    }
+    usb::send_up(&json!({"type": "button", "action": action}));
+}
+
+/// Gedrückthalten auf einer Lautstärke-Ecke: nach `HOLD_START` alle `HOLD_REPEAT` ein Schritt, bis losgelassen
+const HOLD_START: Duration = Duration::from_millis(450);
+const HOLD_REPEAT: Duration = Duration::from_millis(200);
+/// 0 → 100 % sind 10 Schritte; mehr braucht es nie
+const HOLD_MAX: u32 = 12;
+
+#[derive(Clone, Copy, Debug)]
+struct VolPress {
+    dir: i32,
+    next: Instant,
+    steps: u32,
+}
+
+impl VolPress {
+    fn new(dir: i32, now: Instant) -> VolPress {
+        VolPress { dir, next: now + HOLD_START, steps: 0 }
+    }
+
+    /// Ist ein Schritt fällig? (merkt ihn sich; nach `HOLD_MAX` Schritten ist Schluss, falls das Loslassen verloren ging)
+    fn due(&mut self, now: Instant) -> bool {
+        if now < self.next || self.steps >= HOLD_MAX {
+            return false;
+        }
+        self.steps += 1;
+        self.next = now + HOLD_REPEAT;
+        true
+    }
 }
 
 /// Gespeicherte Favoriten (nur dieses Gerät)
@@ -629,7 +675,7 @@ fn on_hold(a: &mut Inner, tap: touch::Tap, w: usize, h: usize, now: Instant) -> 
     if !a.pager.resting_on(pages::PageId::Home, now) || menu::in_corner(h, tap.x, tap.y) {
         return false;
     }
-    let Some(screen::HomeHit::Tile(i)) = screen::home_hit(w, h, tap.x, tap.y, a.smart.favorites.len()) else { return false };
+    let Some(i) = screen::home_hit(w, h, tap.x, tap.y, a.smart.favorites.len()) else { return false };
     let d = a.smart.device(&a.smart.favorites[i].id);
     if !d.dimmable() {
         return false;
@@ -735,7 +781,7 @@ fn menu_msg(app: &App, msg: impl Into<String>) {
 /// Knopf im Menü ausführen (im Hintergrund, das Ergebnis erscheint als Meldung im Menü)
 async fn menu_action(app: App, act: menu::Action) {
     match act {
-        menu::Action::None | menu::Action::Close => {}
+        menu::Action::None | menu::Action::Close | menu::Action::SmartList => {}
         menu::Action::HomeToggle(id) => {
             usb::send_up(&json!({"type": "home", "action": "toggle", "id": id}));
         }
@@ -1110,6 +1156,8 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut lit = false;
         let mut greet: Option<(screen::Greet, Instant)> = None;
         let (mut hud_val, mut hud_shown) = (0.0f32, false);
+        // Finger liegt auf einer Lautstärke-Ecke (Gedrückthalten = weiter lauter/leiser)
+        let mut press: Option<VolPress> = None;
         loop {
             let now = Instant::now();
             let t = start.elapsed().as_millis() as u64;
@@ -1139,6 +1187,19 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 if matches!(greet, Some((screen::Greet::Hello, _))) {
                     greet = None; // Antippen oder Wischen beendet das „Hallo“ sofort
                 }
+                match g {
+                    touch::Gesture::Down(t) => {
+                        let a = app.lock().unwrap();
+                        press = if awake && a.menu.is_none() { volume_dir(&a, t, fw, fh, now).map(|d| VolPress::new(d, now)) } else { None };
+                    }
+                    // losgelassen: wurde schon gehalten und dabei verstellt, zählt es nicht noch als Antippen
+                    touch::Gesture::Tap(_) | touch::Gesture::Hold(_) => {
+                        if press.take().is_some_and(|p| p.steps > 0) {
+                            continue;
+                        }
+                    }
+                    _ => press = None, // gewischt: kein Halten
+                }
                 if let Some(tap) = on_gesture(&app, g, fw, fh, awake, now) {
                     let act = on_tap(&app, tap, fw, fh, awake, night);
                     if act != menu::Action::None {
@@ -1146,11 +1207,17 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     }
                 }
             }
+            // Gedrückthalten auf lauter/leiser: Schritt für Schritt weiter
+            if let Some(p) = press.as_mut()
+                && p.due(now)
+            {
+                volume_step(&mut app.lock().unwrap(), p.dir, now);
+            }
             fb.flip = menu::flipped();
             // Smart Home: neu fragen, solange die Geräte zu sehen sind (auch bei offener Liste)
             let ask = {
                 let mut a = app.lock().unwrap();
-                let listing = a.menu.as_ref().is_some_and(|m| m.page == menu::Page::Percent || matches!(m.lib.view, menu::LibView::Devices | menu::LibView::Order));
+                let listing = a.menu.as_ref().is_some_and(|m| m.page == menu::Page::Percent || (m.page == menu::Page::Library && matches!(m.lib.view, menu::LibView::Devices | menu::LibView::Order)));
                 if lit && (listing || a.pager.favs_open()) { a.smart.request(now) } else { None }
             };
             if let Some(q) = ask {
@@ -1162,14 +1229,15 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 if a.menu.as_ref().is_some_and(|m| now.saturating_duration_since(m.last) > menu::IDLE_CLOSE) {
                     a.menu = None;
                 }
-                a.menu.clone().map(|m| (m, menu_lines(&a.status), a.job.clone(), a.thumbs.clone()))
+                let playing = a.media.as_ref().filter(|m| m.running).map(|m| m.context.clone()).unwrap_or_default();
+                a.menu.clone().map(|m| (m, menu_lines(&a.status), a.job.clone(), a.thumbs.clone(), playing))
             };
-            if let Some((m, lines, job, thumbs)) = menu_view {
+            if let Some((m, lines, job, thumbs, playing)) = menu_view {
                 if let Some(b) = backlight.as_mut() {
                     b.set(menu::bright());
                 }
                 let ssid = a_ssid(&lines);
-                if menu::draw(&mut r, &m, &menu::Info { thumbs: &thumbs, lines: &lines, job: &job, ssid: &ssid }) {
+                if menu::draw(&mut r, &m, &menu::Info { thumbs: &thumbs, lines: &lines, job: &job, ssid: &ssid, playing: &playing }) {
                     fb.blit(&r.buf, r.w, r.h);
                 }
                 lit = true;
@@ -1450,6 +1518,7 @@ fn on_gesture(app: &App, g: touch::Gesture, w: usize, h: usize, lit: bool, now: 
     let list = pages::list(timer, media);
     match g {
         touch::Gesture::Tap(t) => Some(t),
+        touch::Gesture::Down(_) => None,
         touch::Gesture::Hold(t) => {
             if lit && on_hold(&mut a, t, w, h, now) {
                 None
@@ -1816,6 +1885,33 @@ mod tests {
         on_station_msg(&app, &json!({"type": "volume", "value": 100}));
         on_tap(&app, touch::Tap { x: 790.0, y: 10.0 }, 800, 480, true, false);
         assert_eq!(app.lock().unwrap().volume, Some(100), "nie über 100");
+        // auf dem Kalender ist oben rechts der Knopf „nächste Woche“, nicht lauter
+        app.lock().unwrap().pager.cur = pages::PageId::Calendar;
+        app.lock().unwrap().volume = Some(50);
+        on_tap(&app, touch::Tap { x: 790.0, y: 30.0 }, 800, 480, true, false);
+        {
+            let a = app.lock().unwrap();
+            assert_eq!((a.volume, a.cal.week), (Some(50), 1), "Woche weiter, Lautstärke bleibt");
+        }
+        app.lock().unwrap().pager.cur = pages::PageId::Clock;
+        // Gedrückthalten: erst nach HOLD_START, dann alle HOLD_REPEAT ein Schritt, höchstens HOLD_MAX
+        let t0 = Instant::now();
+        let mut p = VolPress::new(1, t0);
+        assert!(!p.due(t0 + Duration::from_millis(300)), "kurz: noch nichts (das macht das Antippen)");
+        assert!(p.due(t0 + HOLD_START));
+        assert!(!p.due(t0 + HOLD_START + Duration::from_millis(50)));
+        assert!(p.due(t0 + HOLD_START + HOLD_REPEAT));
+        let mut t = t0 + HOLD_START + HOLD_REPEAT;
+        for _ in 0..30 {
+            t += HOLD_REPEAT;
+            p.due(t);
+        }
+        assert_eq!(p.steps, HOLD_MAX);
+        // schon zu sehen: nochmal lauter gleitet nicht neu herein, sondern bleibt voll da
+        let now = Instant::now();
+        let shown = now - Duration::from_millis(1000);
+        assert_eq!(volume_alpha(now.saturating_duration_since(show_volume(Some(shown), now))), 1.0);
+        assert_eq!(volume_alpha(now.saturating_duration_since(show_volume(None, now))), 0.0, "neu: gleitet herein");
         // Ein- und Ausblenden
         assert_eq!(volume_alpha(Duration::ZERO), 0.0);
         assert!(volume_alpha(Duration::from_millis(80)) > 0.3);
@@ -1831,7 +1927,7 @@ mod tests {
         assert_eq!(sync_value(vec![100, 900]), None);
         assert_eq!(sync_value(vec![300]), None, "einmal reicht nicht");
         let now = Instant::now();
-        let mut m = Media { running: true, playing: true, track: "L".into(), artist: String::new(), cover: String::new(), duration_ms: 0, position_ms: 10_000, lag_ms: 200, at: now, changed: now };
+        let mut m = Media { running: true, playing: true, track: "L".into(), artist: String::new(), cover: String::new(), context: String::new(), duration_ms: 0, position_ms: 10_000, lag_ms: 200, at: now, changed: now };
         assert_eq!(m.heard(now, 250), 9_550);
         assert_eq!(m.heard(now, 20_000), 0);
         m.playing = false;

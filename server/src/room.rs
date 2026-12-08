@@ -624,6 +624,7 @@ impl Room {
             "track": s.track,
             "artist": s.artist,
             "cover": s.cover,
+            "context": s.context,
             "duration_ms": s.duration_ms,
             "position_ms": s.position_now(),
             "lag_ms": lag,

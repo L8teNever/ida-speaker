@@ -115,9 +115,37 @@ fn week_row(h: usize) -> f32 {
     (h as f32 - WEEK_TOP - 52.0) / 7.0
 }
 
-/// Pfeile der Wochenseite: links oben, rechts neben der Lautstärke-Ecke: (x, y, Breite, Höhe)
+/// Kopfzeile der Seiten (Kalender, Aufgaben): überall gleich, ein Knopf ganz links, einer ganz rechts.
+/// Dort hat der Knopf Vorrang vor der Ecke für lauter (siehe `in_head`).
+const HEAD_X: f32 = 18.0;
+const HEAD_Y: f32 = 14.0;
+const HEAD_H: f32 = 52.0;
+
+fn head_left(bw: f32) -> (f32, f32, f32, f32) {
+    (HEAD_X, HEAD_Y, bw, HEAD_H)
+}
+
+fn head_right(w: usize, bw: f32) -> (f32, f32, f32, f32) {
+    (w as f32 - HEAD_X - bw, HEAD_Y, bw, HEAD_H)
+}
+
+/// Liegt das Antippen in der Kopfzeile? (dann gehört es der Seite, nicht der Lautstärke-Ecke)
+pub fn in_head(y: f32) -> bool {
+    y < HEAD_Y + HEAD_H + 8.0
+}
+
+/// Icon in einem Knopf der Kopfzeile (aus Formen, die Schrift hat keine Symbole)
+#[derive(Clone, Copy, PartialEq)]
+enum HeadIcon {
+    Prev,
+    Next,
+    Plus,
+    Mic,
+}
+
+/// Pfeile der Wochenseite: ganz links und ganz rechts: (x, y, Breite, Höhe)
 fn week_arrows(w: usize) -> [(f32, f32, f32, f32); 2] {
-    [(30.0, 20.0, 72.0, 48.0), (w as f32 - 190.0, 20.0, 72.0, 48.0)]
+    [head_left(HEAD_H), head_right(w, HEAD_H)]
 }
 
 pub fn week_hit(w: usize, h: usize, x: f32, y: f32) -> Option<WeekHit> {
@@ -139,35 +167,18 @@ pub struct HomeView<'a> {
     pub status: &'a str,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HomeHit {
-    All,
-    Order,
-    Tile(usize),
-}
-
 /// Höchstens so viele Kacheln (3 × 3); sie enden über den Ecken für Menü und Lautstärke
 pub const TILES: usize = 9;
-
-fn home_buttons() -> [(f32, f32, f32, f32); 2] {
-    [(30.0, 20.0, 210.0, 48.0), (252.0, 20.0, 150.0, 48.0)]
-}
 
 fn tile_rect(w: usize, h: usize, i: usize) -> (f32, f32, f32, f32) {
     let (tw, th) = ((w as f32 - 60.0) / 3.0, (h as f32 - 76.0 - 124.0) / 3.0);
     (30.0 + (i % 3) as f32 * tw + 4.0, 76.0 + (i / 3) as f32 * th + 4.0, tw - 8.0, th - 8.0)
 }
 
-pub fn home_hit(w: usize, h: usize, x: f32, y: f32, n: usize) -> Option<HomeHit> {
+/// Welche Favoriten-Kachel liegt dort? (Geräte und Reihenfolge stellt man in den Einstellungen unter „Smart Home“)
+pub fn home_hit(w: usize, h: usize, x: f32, y: f32, n: usize) -> Option<usize> {
     let on = |(bx, by, bw, bh): (f32, f32, f32, f32)| x >= bx && x < bx + bw && y >= by && y < by + bh;
-    let [all, order] = home_buttons();
-    if on(all) {
-        return Some(HomeHit::All);
-    }
-    if on(order) {
-        return Some(HomeHit::Order);
-    }
-    (0..n.min(TILES)).find(|&i| on(tile_rect(w, h, i))).map(HomeHit::Tile)
+    (0..n.min(TILES)).find(|&i| on(tile_rect(w, h, i)))
 }
 
 /// Aufgaben-Seite: Zeilen (Titel, Frist/Priorität, abgehakt), Anzahl offener, Meldung
@@ -195,9 +206,9 @@ const VOL_W: f32 = 56.0;
 const VOL_H: f32 = 240.0;
 const VOL_RIGHT: f32 = 26.0;
 
-/// Knöpfe oben: „+ Neu“ links, „Sprechen“ rechts (vor der Lautstärke-Ecke)
+/// Knöpfe oben: „+ Neu“ ganz links, „Sprechen“ ganz rechts
 fn tasks_buttons(w: usize) -> [(f32, f32, f32, f32); 2] {
-    [(30.0, 20.0, 130.0, 48.0), (w as f32 - 290.0, 20.0, 160.0, 48.0)]
+    [head_left(130.0), head_right(w, 168.0)]
 }
 
 /// So viele Zeilen passen (über der Menü-Ecke und den Punkten)
@@ -289,10 +300,14 @@ pub fn layout(w: usize, h: usize) -> Layout {
     }
 }
 
-/// Kleiner Knopf „Playlists“ oben in der Textspalte neben der Uhrzeit: (x, y, Breite, Höhe)
+/// Uhr oben rechts in der Ecke: auf allen Seiten an derselben Stelle (rechte Kante, Grundlinie)
+const CLOCK_RIGHT: f32 = 36.0;
+const CLOCK_BASE: f32 = 42.0;
+
+/// Kleiner Knopf „Playlists“ oben in der Textspalte: (x, y, Breite, Höhe)
 pub fn playlists_btn(w: usize, h: usize) -> (f32, f32, f32, f32) {
     let l = layout(w, h);
-    (l.text_x + 90.0, l.cover_y + 2.0, 150.0, 40.0)
+    (l.text_x, l.cover_y + 2.0, 150.0, 40.0)
 }
 
 /// Liegt das Antippen auf „Playlists“? (etwas großzügig)
@@ -633,6 +648,11 @@ impl Renderer {
         }
     }
 
+    /// Uhrzeit oben rechts in der Ecke (Spotify, Songtext, Wetter, Timer: überall gleich)
+    fn corner_clock(&mut self, clock: &str) {
+        self.text(clock, 22.0, self.w as f32 - CLOCK_RIGHT, CLOCK_BASE, 0x8a8a8a, 2, 90.0);
+    }
+
     /// Spotify-Screen: Cover groß links, rechts Titel, Künstler, Fortschritt und Knöpfe. Liefert true bei Änderung.
     pub fn set_media(&mut self, v: &MediaView) -> bool {
         let pos_s = v.position_ms / 1000;
@@ -663,7 +683,7 @@ impl Renderer {
             }
         }
         let (x, w) = (l.text_x, l.text_w);
-        self.text(v.clock, 22.0, x, l.cover_y + 22.0, 0x8a8a8a, 0, w);
+        self.corner_clock(v.clock);
         let (px, py, pw, ph) = playlists_btn(self.w, self.h);
         self.fill_rrect(px, py, pw, ph, ph / 2.0, 0x262626);
         self.text("Playlists", 19.0, px + pw / 2.0, py + ph / 2.0 + 7.0, 0xdddddd, 1, pw - 20.0);
@@ -736,9 +756,9 @@ impl Renderer {
         let artist = if v.artist.is_empty() { String::new() } else { format!(" · {}", v.artist) };
         let artist_w = width(self, &artist).min(head * 0.45);
         let title_w = width(self, v.title).min(head - artist_w);
-        self.text(v.title, 26.0, x, 40.0, 0xffffff, 0, title_w + 0.5);
-        self.text(&artist, 26.0, x + title_w, 40.0, 0x8a8a8a, 0, head - title_w);
-        self.text(v.clock, 22.0, w - x, 40.0, 0x8a8a8a, 2, 90.0);
+        self.text(v.title, 26.0, x, CLOCK_BASE, 0xffffff, 0, title_w + 0.5);
+        self.text(&artist, 26.0, x + title_w, CLOCK_BASE, 0x8a8a8a, 0, head - title_w);
+        self.corner_clock(v.clock);
         if !v.status.is_empty() {
             self.text(v.status, 28.0, w / 2.0, h / 2.0, 0x8a8a8a, 1, avail);
             return true;
@@ -886,6 +906,39 @@ impl Renderer {
         }
     }
 
+    /// Knopf der Kopfzeile: Pille, Icon links (ohne Text: mittig), Text daneben
+    fn head_button(&mut self, (x, y, bw, bh): (f32, f32, f32, f32), icon: HeadIcon, label: &str, primary: bool) {
+        // ohne Text rund (wie Zurück im Menü), sonst als Pille wie „Suche“ und „Abspielen“
+        self.fill_rrect(x, y, bw, bh, bh / 2.0, if primary { 0x1d3557 } else { 0x262626 });
+        let cy = y + bh / 2.0;
+        let cx = if label.is_empty() { x + bw / 2.0 } else { x + 30.0 };
+        let c = 0xffffff;
+        match icon {
+            HeadIcon::Prev => {
+                self.thick_line((cx + 4.0, cy - 10.0), (cx - 6.0, cy), 3.5, c);
+                self.thick_line((cx - 6.0, cy), (cx + 4.0, cy + 10.0), 3.5, c);
+            }
+            HeadIcon::Next => {
+                self.thick_line((cx - 4.0, cy - 10.0), (cx + 6.0, cy), 3.5, c);
+                self.thick_line((cx + 6.0, cy), (cx - 4.0, cy + 10.0), 3.5, c);
+            }
+            HeadIcon::Plus => {
+                self.thick_line((cx - 8.0, cy), (cx + 8.0, cy), 3.0, c);
+                self.thick_line((cx, cy - 8.0), (cx, cy + 8.0), 3.0, c);
+            }
+            HeadIcon::Mic => {
+                let m = 0xff4d8d;
+                self.fill_rrect(cx - 5.0, cy - 12.0, 10.0, 16.0, 5.0, m);
+                self.thick_line((cx, cy + 8.0), (cx, cy + 12.0), 2.5, m);
+                self.thick_line((cx - 7.5, cy - 1.0), (cx - 5.0, cy + 5.5), 2.5, m);
+                self.thick_line((cx + 7.5, cy - 1.0), (cx + 5.0, cy + 5.5), 2.5, m);
+            }
+        }
+        if !label.is_empty() {
+            self.text(label, 21.0, x + 50.0, cy + 8.0, 0xffffff, 0, bw - 60.0);
+        }
+    }
+
     /// Kalender-Seite: sieben Zeilen, heute hervorgehoben. Liefert true bei Änderung.
     pub fn set_week(&mut self, v: &WeekView) -> bool {
         let key = format!("week|{}|{:?}|{}", v.title, v.rows, v.status);
@@ -895,12 +948,10 @@ impl Renderer {
         self.key = key;
         self.clear_page();
         let w = self.w as f32;
-        for (i, (x, y, bw, bh)) in week_arrows(self.w).into_iter().enumerate() {
-            self.fill_rrect(x, y, bw, bh, 14.0, 0x262626);
-            self.text(if i == 0 { "‹" } else { "›" }, 34.0, x + bw / 2.0, y + bh / 2.0 + 11.0, 0xffffff, 1, bw);
-        }
-        let mid = (30.0 + 72.0 + w - 190.0) / 2.0;
-        self.text(v.title, 26.0, mid, 52.0, 0xffffff, 1, w - 330.0);
+        let [prev, next] = week_arrows(self.w);
+        self.head_button(prev, HeadIcon::Prev, "", false);
+        self.head_button(next, HeadIcon::Next, "", false);
+        self.text(v.title, 26.0, w / 2.0, HEAD_Y + HEAD_H / 2.0 + 9.0, 0xffffff, 1, w - 2.0 * (HEAD_X + HEAD_H + 16.0));
         let row = week_row(self.h);
         for (i, (day, text, today)) in v.rows.iter().enumerate() {
             let y = WEEK_TOP + i as f32 * row;
@@ -915,7 +966,7 @@ impl Renderer {
         true
     }
 
-    /// Smart-Home-Seite: oben „Alle Geräte“ und „Ordnen“, darunter die Favoriten als Kacheln
+    /// Smart-Home-Seite: oben der Titel, darunter die Favoriten als Kacheln
     pub fn set_home(&mut self, v: &HomeView) -> bool {
         let key = format!("home|{:?}|{}", v.tiles, v.status);
         if self.key == key {
@@ -926,10 +977,7 @@ impl Renderer {
         let w = self.w as f32;
         // Griff oben: die Seite geht mit Wischen nach unten wieder weg
         self.fill_rrect(w / 2.0 - 34.0, 7.0, 68.0, 6.0, 3.0, 0x5a5a5a);
-        for (i, (x, y, bw, bh)) in home_buttons().into_iter().enumerate() {
-            self.fill_rrect(x, y, bw, bh, 14.0, 0x262626);
-            self.text(if i == 0 { "Alle Geräte" } else { "Ordnen" }, 21.0, x + bw / 2.0, y + bh / 2.0 + 8.0, 0xffffff, 1, bw - 16.0);
-        }
+        self.text("Smart Home", 26.0, w / 2.0, HEAD_Y + HEAD_H / 2.0 + 9.0, 0xffffff, 1, w - 2.0 * (HEAD_X + HEAD_H + 16.0));
         for (i, (name, state, on)) in v.tiles.iter().take(TILES).enumerate() {
             let (x, y, tw, th) = tile_rect(self.w, self.h, i);
             self.fill_rrect(x, y, tw, th, 14.0, if *on { 0x5c4a12 } else { 0x1c1c1c });
@@ -938,7 +986,7 @@ impl Renderer {
         }
         if v.tiles.is_empty() {
             self.text("Noch keine Favoriten", 26.0, w / 2.0, self.h as f32 / 2.0 - 16.0, 0xdddddd, 1, w - 80.0);
-            self.text("Unter „Alle Geräte“ mit dem Stern hinzufügen", 19.0, w / 2.0, self.h as f32 / 2.0 + 20.0, 0x8a8a8a, 1, w - 80.0);
+            self.text("Einstellungen (links unten) > Smart Home, dort mit dem Stern", 19.0, w / 2.0, self.h as f32 / 2.0 + 20.0, 0x8a8a8a, 1, w - 80.0);
         }
         if !v.status.is_empty() {
             self.text(v.status, 18.0, w / 2.0, self.h as f32 - 62.0, 0xffd166, 1, w - 260.0);
@@ -995,21 +1043,11 @@ impl Renderer {
         self.clear_page();
         let w = self.w as f32;
         let [add, talk] = tasks_buttons(self.w);
-        self.fill_rrect(add.0, add.1, add.2, add.3, 14.0, 0x1d3557);
-        self.thick_line((add.0 + 26.0, add.1 + 24.0), (add.0 + 42.0, add.1 + 24.0), 3.0, 0xffffff);
-        self.thick_line((add.0 + 34.0, add.1 + 16.0), (add.0 + 34.0, add.1 + 32.0), 3.0, 0xffffff);
-        self.text("Neu", 21.0, add.0 + 54.0, add.1 + add.3 / 2.0 + 8.0, 0xffffff, 0, add.2 - 60.0);
-        self.fill_rrect(talk.0, talk.1, talk.2, talk.3, 14.0, 0x262626);
-        // kleines Mikrofon aus Formen
-        let (mx, my) = (talk.0 + 28.0, talk.1 + 22.0);
-        self.fill_rrect(mx - 5.0, my - 11.0, 10.0, 17.0, 5.0, 0xff4d8d);
-        self.thick_line((mx, my + 10.0), (mx, my + 14.0), 2.5, 0xff4d8d);
-        self.thick_line((mx - 7.0, my + 1.0), (mx - 5.0, my + 7.0), 2.5, 0xff4d8d);
-        self.thick_line((mx + 7.0, my + 1.0), (mx + 5.0, my + 7.0), 2.5, 0xff4d8d);
-        self.text("Sprechen", 21.0, talk.0 + 48.0, talk.1 + talk.3 / 2.0 + 8.0, 0xffffff, 0, talk.2 - 56.0);
-        let mid = (add.0 + add.2 + talk.0) / 2.0;
+        self.head_button(add, HeadIcon::Plus, "Neu", true);
+        self.head_button(talk, HeadIcon::Mic, "Sprechen", false);
         let title = if v.open == 0 { "Aufgaben".to_string() } else { format!("Aufgaben · {}", v.open) };
-        self.text(&title, 26.0, mid, 52.0, 0xffffff, 1, talk.0 - add.0 - add.2 - 20.0);
+        let room = (talk.0 - w / 2.0).min(w / 2.0 - add.0 - add.2) * 2.0 - 20.0;
+        self.text(&title, 26.0, w / 2.0, HEAD_Y + HEAD_H / 2.0 + 9.0, 0xffffff, 1, room);
         let max = task_rows(self.h);
         let n = v.rows.len();
         for (i, (title, sub, done)) in v.rows.iter().take(max).enumerate() {
@@ -1117,7 +1155,7 @@ impl Renderer {
         self.text(&format!("{}°", n.temp), 76.0, 180.0, 115.0, 0xffffff, 0, 190.0);
         self.text(&n.text, 30.0, 380.0, 78.0, 0xffffff, 0, w - 480.0);
         self.text(&format!("Gefühlt {}° · Wind {} km/h", n.feels, n.wind), 20.0, 380.0, 112.0, 0x9a9a9a, 0, w - 420.0);
-        self.text(v.clock, 22.0, w - 36.0, 42.0, 0x8a8a8a, 2, 90.0);
+        self.corner_clock(v.clock);
         let hw = (w - 60.0) / 6.0;
         self.fill_rrect(30.0, 160.0, w - 60.0, 118.0, 16.0, 0x161616);
         for (i, s) in v.hours.iter().take(6).enumerate() {
@@ -1171,7 +1209,8 @@ impl Renderer {
         self.clear_page();
         let (w, h) = (self.w as f32, self.h as f32);
         let m = GLOW + 24.0;
-        self.text(&format!("Timer · {clock}"), 26.0, w / 2.0, m + 18.0, 0x8a8a8a, 1, w - 2.0 * m);
+        self.text("Timer", 26.0, w / 2.0, m + 18.0, 0x8a8a8a, 1, w - 2.0 * m);
+        self.corner_clock(clock);
         let s = if left >= 3600 { format!("{}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60) } else { format!("{:02}:{:02}", left / 60, left % 60) };
         let avail = w - 2.0 * m;
         let mut px = h * 0.42;
@@ -1829,11 +1868,11 @@ pub(crate) mod tests {
         let max = task_rows(h);
         assert_eq!(max, 6);
         assert_eq!(tasks_hit(w, h, 60.0, 40.0, 3), Some(TasksHit::Add));
-        assert_eq!(tasks_hit(w, h, w as f32 - 220.0, 40.0, 3), Some(TasksHit::Talk));
+        assert_eq!(tasks_hit(w, h, w as f32 - 40.0, 40.0, 3), Some(TasksHit::Talk), "Sprechen ganz rechts");
         assert_eq!(tasks_hit(w, h, 300.0, TASKS_TOP + 10.0, 3), Some(TasksHit::Row(0)));
         assert_eq!(tasks_hit(w, h, 300.0, TASKS_TOP + 3.5 * TASK_ROW, 3), None, "unter der letzten Aufgabe");
         assert_eq!(tasks_hit(w, h, 300.0, TASKS_TOP + (max as f32 - 0.5) * TASK_ROW, 10), Some(TasksHit::More));
-        assert!(tasks_hit(w, h, w as f32 - 50.0, 30.0, 3).is_none(), "Lautstärke-Ecke bleibt frei");
+        assert!(in_head(40.0) && !in_head(TASKS_TOP + 5.0), "Kopfzeile gehört der Seite");
     }
 
     /// Die vollen Seiten so, wie sie am Display ankommen: nichts abgeschnitten, auch wenn der Rand leuchtet

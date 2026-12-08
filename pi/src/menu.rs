@@ -228,6 +228,8 @@ pub enum Page {
     Sync,
     /// Handy koppeln und Reichweite
     Phone,
+    /// Smart Home: Geräte (Stern = Favorit) und Reihenfolge der Favoriten
+    Smart,
 }
 
 /// Was main.rs tun soll
@@ -270,6 +272,8 @@ pub enum Action {
     FavDel(usize),
     /// Neue Aufgabe anlegen (Titel); das Menü schließt sich
     TaskAdd(String),
+    /// Geräteliste oder Favoriten-Reihenfolge geöffnet: main.rs füllt die Einträge
+    SmartList,
     Reboot,
 }
 
@@ -311,6 +315,10 @@ pub enum Btn {
     /// + = Handy muss näher sein
     PhoneStep(i32),
     PhoneAll,
+    /// Kachel „Smart Home“ und ihre zwei Zeilen
+    Smart,
+    SmartDevices,
+    SmartOrder,
     LibItem(usize),
     LibSearch,
     LibPlayAll,
@@ -384,13 +392,6 @@ impl Menu {
         m
     }
 
-    /// Geräteliste oder Favoriten ordnen (Einträge setzt main.rs)
-    pub fn smart(view: LibView, now: Instant) -> Menu {
-        let mut m = Menu::library(now);
-        m.lib.view = view;
-        m
-    }
-
     /// Prozent-Einstellung direkt (von der Favoriten-Seite)
     pub fn percent(id: String, name: String, value: i64, now: Instant) -> Menu {
         let mut m = Menu::new(now);
@@ -461,7 +462,8 @@ impl Menu {
                 }
                 if self.page == Page::Library {
                     if matches!(self.lib.view, LibView::Devices | LibView::Order) {
-                        return Action::Close;
+                        self.page = Page::Smart;
+                        return Action::None;
                     }
                     if matches!(self.lib.view, LibView::Playlists | LibView::Day(_)) {
                         return Action::Close;
@@ -570,6 +572,15 @@ impl Menu {
             Btn::Phone => {
                 self.page = Page::Phone;
                 self.msg.clear();
+            }
+            Btn::Smart => {
+                self.page = Page::Smart;
+                self.msg.clear();
+            }
+            Btn::SmartDevices | Btn::SmartOrder => {
+                self.page = Page::Library;
+                self.lib = Lib { view: if b == Btn::SmartDevices { LibView::Devices } else { LibView::Order }, loading: true, ..Lib::default() };
+                return Action::SmartList;
             }
             Btn::PhonePair => {
                 self.msg = "Station ist jetzt sichtbar …".into();
@@ -733,17 +744,19 @@ pub fn back_point(m: &Menu, w: usize, h: usize) -> Option<crate::touch::Tap> {
         .map(|(r, _)| crate::touch::Tap { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
 }
 
-/// Kacheln der Einstellungen (5 × 2), in dieser Reihenfolge
-// unten links (Index 5) liegt die Ecke, die das Menü öffnet: dort kein Schalter, sondern eine Unterseite
-const TILES: [Btn; 10] = [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Sync, Btn::Phone, Btn::BoardLight, Btn::Updates, Btn::Reboot];
+/// Kacheln der Einstellungen (6 × 2), in dieser Reihenfolge
+// unten links (Index 6) liegt die Ecke, die das Menü öffnet: dort kein Schalter, sondern eine Unterseite;
+// unten rechts bleibt frei (Ecke für leiser)
+const TILES: [Btn; 11] = [Btn::Wifi, Btn::Room, Btn::Smart, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Sync, Btn::Phone, Btn::BoardLight, Btn::Updates, Btn::Reboot];
+const COLS: usize = 6;
 /// Platz unten für die Infos (IP, Board, Server …)
 const FOOTER: f32 = 64.0;
 
 fn tile_rect(w: f32, h: f32, i: usize) -> Rect {
-    let (cols, gap) = (5.0, 10.0);
+    let (cols, gap) = (COLS as f32, 10.0);
     let tw = (w - 2.0 * M - (cols - 1.0) * gap) / cols;
     let th = (h - TOP - FOOTER - 8.0 - gap) / 2.0;
-    Rect { x: M + (i % 5) as f32 * (tw + gap), y: TOP + 4.0 + (i / 5) as f32 * (th + gap), w: tw, h: th }
+    Rect { x: M + (i % COLS) as f32 * (tw + gap), y: TOP + 4.0 + (i / COLS) as f32 * (th + gap), w: tw, h: th }
 }
 
 /// Alle Knöpfe der aktuellen Seite mit ihrer Fläche (für Zeichnen und Antippen)
@@ -870,6 +883,11 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
                 }
             }
         }
+        Page::Smart => {
+            v.push((back, Btn::Back));
+            v.push((Rect { x: M, y: TOP + 20.0, w: w - 2.0 * M, h: 96.0 }, Btn::SmartDevices));
+            v.push((Rect { x: M, y: TOP + 132.0, w: w - 2.0 * M, h: 96.0 }, Btn::SmartOrder));
+        }
         Page::Update => {
             v.push((back, Btn::Back));
             let bw = w - 2.0 * M;
@@ -894,6 +912,9 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::SyncStart => "Abgleichen (Messton + Mikrofon)".into(),
         Btn::SyncStep(d) => if d > 0 { "Text früher".into() } else { "Text später".into() },
         Btn::Phone => "Handy".into(),
+        Btn::Smart => "Smart Home".into(),
+        Btn::SmartDevices => "Geräte & Favoriten".into(),
+        Btn::SmartOrder => "Favoriten ordnen".into(),
         Btn::PhonePair => if crate::phone::state().saved.is_some() { "Neu koppeln".into() } else { "Handy koppeln".into() },
         Btn::PhoneRemove => "Handy entfernen".into(),
         Btn::PhoneHere => "Grenze hier".into(),
@@ -940,6 +961,19 @@ pub struct Info<'a> {
     pub job: &'a [String],
     /// verbundenes WLAN
     pub ssid: &'a str,
+    /// woraus Spotify gerade spielt (Kontext-URI), leer = nichts
+    pub playing: &'a str,
+}
+
+/// Läuft diese Playlist gerade? Lieblingssongs haben bei Spotify den Kontext `spotify:user:…:collection`.
+pub fn is_playing(it: &LibItem, playing: &str) -> bool {
+    if it.kind != "playlist" || playing.is_empty() {
+        return false;
+    }
+    if it.id == "liked" {
+        return playing.ends_with(":collection");
+    }
+    !it.uri.is_empty() && it.uri == playing
 }
 
 const BG_BTN: u32 = 0x262626;
@@ -966,6 +1000,8 @@ fn tile_color(b: Btn) -> u32 {
         Btn::BoardLight => 0x30d158,
         Btn::Sync => 0xff375f,
         Btn::Phone => 0x5e5ce6,
+        Btn::Smart | Btn::SmartDevices => 0xff9f0a,
+        Btn::SmartOrder => 0x64d2ff,
         Btn::Updates => 0x30d158,
         _ => 0x98989d,
     }
@@ -1035,6 +1071,23 @@ fn icon(r: &mut Renderer, b: Btn, cx: f32, cy: f32, c: u32, bg: u32) {
             r.fill_tri([(cx - 9.0, cy), (cx + 9.0, cy), (cx, cy + 10.0)], c);
             r.thick_line((cx - 13.0, cy + 14.0), (cx + 13.0, cy + 14.0), 3.5, c);
         }
+        Btn::Smart => {
+            // Glühbirne
+            r.fill_circle(cx, cy - 4.0, 11.0, c);
+            r.fill_rrect(cx - 5.5, cy + 4.0, 11.0, 7.0, 1.5, c);
+            r.fill_rrect(cx - 4.5, cy + 12.0, 9.0, 3.0, 1.5, c);
+        }
+        Btn::SmartDevices => {
+            for (dx, dy) in [(-7.0, -7.0), (7.0, -7.0), (-7.0, 7.0), (7.0, 7.0)] {
+                r.fill_rrect(cx + dx - 5.5, cy + dy - 5.5, 11.0, 11.0, 3.0, c);
+            }
+        }
+        Btn::SmartOrder => {
+            for (k, len) in [24.0, 18.0, 12.0].into_iter().enumerate() {
+                let yy = cy - 9.0 + k as f32 * 9.0;
+                r.thick_line((cx - 12.0, yy), (cx - 12.0 + len, yy), 4.0, c);
+            }
+        }
         Btn::Reboot => {
             r.ring(cx, cy + 1.0, 12.0, 3.4, c);
             r.fill_rrect(cx - 6.0, cy - 15.0, 12.0, 12.0, 0.0, bg);
@@ -1069,7 +1122,7 @@ fn draw_thumb(r: &mut Renderer, it: &LibItem, cover: Option<&std::sync::Arc<Cove
 pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
     // neu zeichnen, sobald weitere Vorschaubilder der Liste da sind
     let loaded = m.lib.items.iter().filter(|i| info.thumbs.contains_key(&i.cover)).count();
-    let key = format!("menu|{}|{:?}|{:?}|{}|{loaded}", m.key(), info.lines, info.job, info.ssid);
+    let key = format!("menu|{}|{:?}|{:?}|{}|{}|{loaded}", m.key(), info.lines, info.job, info.ssid, info.playing);
     if r.key == key {
         return false;
     }
@@ -1110,16 +1163,29 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
             }
             let Btn::LibItem(i) = b else { continue };
             let it = &m.lib.items[i];
-            r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, BG_BTN);
+            let now = is_playing(it, info.playing);
+            // läuft gerade: grün umrandet, Name grün, rechts kleine Pegel-Balken und „Läuft gerade“
+            if now {
+                r.fill_rrect(rc.x - 2.0, rc.y - 2.0, rc.w + 4.0, rc.h + 4.0, 14.0, SPOTIFY_GREEN);
+            }
+            r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, if now { mix(SPOTIFY_GREEN, BG_BTN, 0.14) } else { BG_BTN });
             let mut x = rc.x + 18.0;
             if matches!(it.kind.as_str(), "playlist" | "track") {
                 let size = rc.h - 8.0;
                 draw_thumb(r, it, info.thumbs.get(&it.cover), rc.x + 4.0, rc.y + 4.0, size);
                 x = rc.x + size + 18.0;
             }
-            let tw = rc.x + rc.w - 18.0 - x;
-            r.text(&it.name, 22.0, x, rc.y + 28.0, 0xffffff, 0, tw);
-            r.text(&it.sub, 17.0, x, rc.y + 50.0, GRAY, 0, tw);
+            let mut tw = rc.x + rc.w - 18.0 - x;
+            if now {
+                let bx = rc.x + rc.w - 44.0;
+                for (k, bh) in [14.0, 24.0, 18.0].into_iter().enumerate() {
+                    r.fill_rrect(bx + k as f32 * 9.0, rc.y + rc.h / 2.0 + 12.0 - bh, 5.0, bh, 2.0, SPOTIFY_GREEN);
+                }
+                tw -= 40.0;
+            }
+            r.text(&it.name, 22.0, x, rc.y + 28.0, if now { SPOTIFY_GREEN } else { 0xffffff }, 0, tw);
+            let sub = if now { if it.sub.is_empty() { "Läuft gerade".to_string() } else { format!("Läuft gerade · {}", it.sub) } } else { it.sub.clone() };
+            r.text(&sub, 17.0, x, rc.y + 50.0, GRAY, 0, tw);
         }
         for y in 0..TOP as usize {
             let row = y * r.w;
@@ -1147,6 +1213,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         Page::Brightness => "Helligkeit".into(),
         Page::Sync => "Songtext-Sync".into(),
         Page::Phone => "Handy in der Nähe".into(),
+        Page::Smart => "Smart Home".into(),
         Page::Library => match &m.lib.view {
             LibView::Playlists => "Playlists".into(),
             LibView::Tracks(p) => p.name.clone(),
@@ -1199,6 +1266,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
                     }
                     Btn::Sync => format!("{} ms", sync_ms()),
                     Btn::Phone => crate::phone::state().saved.map(|s| s.name).unwrap_or_else(|| "nicht gekoppelt".into()),
+                    Btn::Smart => "Favoriten".into(),
                     Btn::Updates => format!("Station {}", line("Station")),
                     Btn::Reboot => if warn { "nochmal tippen".into() } else { "Pi".into() },
                     _ => String::new(),
@@ -1287,6 +1355,9 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
                 line("auch wenn es seine Bluetooth-Adresse wechselt.", 20.0, GRAY);
             }
         }
+        Page::Smart => {
+            r.text("Die Favoriten liegen als Kacheln auf der Smart-Home-Seite (auf jeder Seite von unten nach oben wischen).", 17.0, M, TOP + 270.0, GRAY, 0, w - 2.0 * M);
+        }
         Page::Update => {
             let ver = info.lines.iter().find(|(k, _)| k == "Station").map(|(_, v)| v.as_str()).unwrap_or("");
             r.text(&format!("Station {ver} · Board-Updates laufen über das USB-Kabel"), 20.0, M, TOP + 26.0, GRAY, 0, w - 2.0 * M);
@@ -1326,6 +1397,20 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
                 let px = rc.x + 30.0;
                 r.fill_tri([(px - 7.0, cy - 11.0), (px - 7.0, cy + 11.0), (px + 12.0, cy)], 0x000000);
                 r.text("Abspielen", 21.0, rc.x + 50.0, cy + 8.0, 0x000000, 0, rc.w - 58.0);
+                continue;
+            }
+            Btn::SmartDevices | Btn::SmartOrder => {
+                // Zeile wie in den Einstellungen am Handy: Icon links, Titel und kurze Erklärung, Pfeil rechts
+                r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 18.0, BG_TILE);
+                let (ix, tint) = (rc.x + 52.0, tile_color(b));
+                r.fill_circle(ix, cy, 28.0, mix(tint, BG_TILE, 0.22));
+                icon(r, b, ix, cy, tint, mix(tint, BG_TILE, 0.22));
+                let sub = if b == Btn::SmartDevices { "Antippen schaltet, Stern macht zum Favoriten, lang drücken dimmt" } else { "Reihenfolge der Kacheln ändern oder Favoriten entfernen" };
+                r.text(&label(m, b), 24.0, rc.x + 100.0, cy - 4.0, 0xffffff, 0, rc.w - 160.0);
+                r.text(sub, 17.0, rc.x + 100.0, cy + 22.0, GRAY, 0, rc.w - 160.0);
+                let ax = rc.x + rc.w - 32.0;
+                r.thick_line((ax - 5.0, cy - 9.0), (ax + 4.0, cy), 3.5, 0x6a6a6a);
+                r.thick_line((ax + 4.0, cy), (ax - 5.0, cy + 9.0), 3.5, 0x6a6a6a);
                 continue;
             }
             Btn::LibSearch => {
@@ -1421,7 +1506,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        let info = Info { thumbs: &thumbs, lines: &lines, job: &[], ssid: "FRITZ!Box 7590" };
+        let info = Info { thumbs: &thumbs, lines: &lines, job: &[], ssid: "FRITZ!Box 7590", playing: "" };
         let item = |n: &str, s: &str, kind: &str, id: &str| LibItem { name: n.into(), sub: s.into(), uri: format!("spotify:{kind}:{id}"), id: id.into(), kind: kind.into(), cover: String::new() };
         let mut pages: Vec<(&str, Menu)> = vec![("main", Menu::new(now))];
         let mut wifi = Menu::new(now);
@@ -1442,6 +1527,9 @@ mod tests {
         let mut upd = Menu::new(now);
         upd.page = Page::Update;
         pages.push(("update", upd));
+        let mut smart = Menu::new(now);
+        smart.page = Page::Smart;
+        pages.push(("smart", smart));
         let mut r = Renderer::new(800, 480);
         for (name, m) in &pages {
             r.key.clear();
@@ -1535,10 +1623,34 @@ mod tests {
     }
 
     #[test]
+    fn laufende_playlist_markiert() {
+        let pl = |id: &str, uri: &str| LibItem { name: id.into(), sub: String::new(), uri: uri.into(), id: id.into(), kind: "playlist".into(), cover: String::new() };
+        let (a, liked) = (pl("a", "spotify:playlist:a"), pl("liked", ""));
+        assert!(is_playing(&a, "spotify:playlist:a"));
+        assert!(!is_playing(&a, "spotify:playlist:b") && !is_playing(&a, ""));
+        assert!(is_playing(&liked, "spotify:user:simon:collection"));
+        assert!(!is_playing(&liked, "spotify:playlist:a"));
+        // gezeichnet: grüner Rand nur in der Zeile der laufenden Playlist
+        let mut m = Menu::library(Instant::now());
+        m.lib.set_items(vec![liked, a, pl("c", "spotify:playlist:c")]);
+        let (thumbs, lines) = (Thumbs::new(), Vec::new());
+        let mut r = Renderer::new(800, 480);
+        draw(&mut r, &m, &Info { thumbs: &thumbs, lines: &lines, job: &[], ssid: "", playing: "spotify:playlist:a" });
+        let rows: Vec<Rect> = buttons(&m, 800, 480).into_iter().filter(|(_, b)| matches!(b, Btn::LibItem(_))).map(|(r, _)| r).collect();
+        let green = |rc: &Rect| (rc.x as usize..(rc.x + rc.w) as usize).any(|x| r.buf[(rc.y as usize - 1) * 800 + x] == SPOTIFY_GREEN);
+        assert!(!green(&rows[0]) && green(&rows[1]) && !green(&rows[2]));
+    }
+
+    #[test]
     fn geraete_stern_prozent_ordnen() {
         let now = Instant::now();
         let item = |name: &str, id: &str, kind: &str, sub: &str| LibItem { name: name.into(), sub: sub.into(), uri: String::new(), id: id.into(), kind: kind.into(), cover: String::new() };
-        let mut m = Menu::smart(LibView::Devices, now);
+        // Einstellungen > Smart Home > Geräte & Favoriten
+        let mut m = Menu::new(now);
+        assert_eq!(press(&mut m, Btn::Smart), Action::None);
+        assert_eq!(m.page, Page::Smart);
+        assert_eq!(press(&mut m, Btn::SmartDevices), Action::SmartList);
+        assert_eq!((m.page.clone(), m.lib.view.clone()), (Page::Library, LibView::Devices));
         m.lib.set_devices(vec![item("Bett", "light.bett", "dim", "An · 40 %"), item("PC", "switch.pc", "device", "Aus")], "", true);
         assert_eq!(press(&mut m, Btn::LibItem(0)), Action::HomeToggle("light.bett".into()));
         assert_eq!(press(&mut m, Btn::Star(1)), Action::FavToggle("switch.pc".into()));
@@ -1560,9 +1672,16 @@ mod tests {
         press(&mut m, Btn::Ok);
         assert_eq!(m.lib.items.len(), 1);
         assert_eq!(m.lib.items[0].id, "switch.pc");
-        assert_eq!(press(&mut m, Btn::Back), Action::Close);
+        // Zurück führt auf die Smart-Home-Seite der Einstellungen, von dort zur Übersicht
+        assert_eq!(press(&mut m, Btn::Back), Action::None);
+        assert_eq!(m.page, Page::Smart);
+        assert_eq!(press(&mut m, Btn::Back), Action::None);
+        assert_eq!(m.page, Page::Main);
         // ordnen
-        let mut o = Menu::smart(LibView::Order, now);
+        let mut o = Menu::new(now);
+        press(&mut o, Btn::Smart);
+        assert_eq!(press(&mut o, Btn::SmartOrder), Action::SmartList);
+        assert_eq!(o.lib.view, LibView::Order);
         o.lib.set_devices(vec![item("A", "light.a", "dim", ""), item("B", "light.b", "dim", "")], "", true);
         assert_eq!(press(&mut o, Btn::Up(1)), Action::FavMove(1, -1));
         assert_eq!(press(&mut o, Btn::Down(0)), Action::FavMove(0, 1));
@@ -1682,9 +1801,9 @@ mod tests {
         }
         press(&mut m, Btn::Back);
         assert_eq!(m.page, Page::Main);
-        // zehn Kacheln und Schließen passen aufs Display, über den Infos unten und ohne Überlappung
+        // elf Kacheln und Schließen passen aufs Display, über den Infos unten und ohne Überlappung
         let main = buttons(&m, 800, 480);
-        assert_eq!(main.len(), 11);
+        assert_eq!(main.len(), 12);
         let corner = main.iter().find(|(r, _)| r.contains(40.0, 440.0) || r.contains(100.0, 400.0)).map(|(_, b)| *b);
         assert!(!matches!(corner, Some(Btn::BoardLight | Btn::Frame | Btn::Flip | Btn::Reboot)), "kein Schalter in der Menü-Ecke");
         assert!(main.iter().all(|(r, _)| r.y + r.h <= 480.0 - FOOTER && r.x + r.w <= 800.0));
@@ -1700,7 +1819,7 @@ mod tests {
         let mut r = Renderer::new(800, 480);
         let mut m = Menu::new(Instant::now());
         let lines = vec![("Station".to_string(), "0.5.0".to_string())];
-        let info = Info { thumbs: &Thumbs::new(), lines: &lines, job: &[], ssid: "" };
+        let info = Info { thumbs: &Thumbs::new(), lines: &lines, job: &[], ssid: "", playing: "" };
         assert!(draw(&mut r, &m, &info));
         assert!(!draw(&mut r, &m, &info), "ohne Änderung nicht neu zeichnen");
         m.page = Page::Keyboard(Purpose::Room);
@@ -1714,7 +1833,7 @@ mod tests {
         let mut r = Renderer::new(800, 480);
         let m = Menu::new(Instant::now());
         let lines = vec![("Station".to_string(), "0.6.1".to_string()), ("Raum".to_string(), "simon".to_string())];
-        draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &[], ssid: "" });
+        draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &[], ssid: "", playing: "" });
         r.set_clock("19:32", "", 255);
         let mut clean = Renderer::new(800, 480);
         clean.set_clock("19:32", "", 255);
@@ -1748,6 +1867,8 @@ mod bilder {
         m.symbols = false; m.page = Page::Update; m.msg = "Flashe fw-v0.6.0 …".into();
         pages.push(("update", m.clone()));
         m.msg.clear();
+        m.page = Page::Smart;
+        pages.push(("smart", m.clone()));
         m.page = Page::Phone;
         let mut shots: Vec<(String, Menu)> = pages.into_iter().map(|(n, m)| (n.to_string(), m)).collect();
         let phone_pages = [("handy-leer", None, None), ("handy-koppeln", None, Some(Instant::now() + Duration::from_secs(97))), ("handy-da", Some(true), None), ("handy-weg", Some(false), None)];
@@ -1764,7 +1885,7 @@ mod bilder {
                 }
             }
             let mut r = Renderer::new(800, 480);
-            draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &job, ssid: "" });
+            draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &job, ssid: "", playing: "" });
             let mut out = format!("P6 800 480 255\n").into_bytes();
             for p in &r.buf { out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
             std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
@@ -1772,7 +1893,7 @@ mod bilder {
         *crate::phone::STATE.lock().unwrap() = crate::phone::Status::default();
         for (name, m) in shots.drain(..) {
             let mut r = Renderer::new(800, 480);
-            draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &job, ssid: "FRITZ!Box WLAN 7170" });
+            draw(&mut r, &m, &Info { thumbs: &Thumbs::new(), lines: &lines, job: &job, ssid: "FRITZ!Box WLAN 7170", playing: "" });
             let mut out = format!("P6 800 480 255\n").into_bytes();
             for p in &r.buf { out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
             std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();

@@ -27,6 +27,8 @@ pub const SWIPE_START: f32 = 30.0;
 /// Was der Finger macht
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
+    /// Finger setzt auf (zum Gedrückthalten, z. B. Lautstärke; danach kommt beim Loslassen noch eine Geste)
+    Down(Tap),
     /// kurz angetippt (beim Loslassen, Finger kaum bewegt)
     Tap(Tap),
     /// wischt gerade: Weg seit dem Aufsetzen (x, Pixel, nach rechts positiv)
@@ -46,6 +48,7 @@ impl Gesture {
     pub fn rotated(self, w: usize, h: usize) -> Gesture {
         let t = |p: Tap| Tap { x: w as f32 - 1.0 - p.x, y: h as f32 - 1.0 - p.y };
         match self {
+            Gesture::Down(p) => Gesture::Down(t(p)),
             Gesture::Tap(p) => Gesture::Tap(t(p)),
             Gesture::Hold(p) => Gesture::Hold(t(p)),
             Gesture::Drag { dx } => Gesture::Drag { dx: -dx },
@@ -85,7 +88,7 @@ impl Tracker {
             self.swiping = false;
             self.scrolling = false;
             self.since = Some(now);
-            return None;
+            return Some(Gesture::Down(Tap { x, y }));
         };
         if let Some(t) = self.last.2 {
             let dt = now.saturating_duration_since(t).as_secs_f32() * 1000.0;
@@ -268,12 +271,12 @@ mod tests {
         let ms = |n: u64| t0 + Duration::from_millis(n);
         // kaum bewegt: Antippen an der letzten Stelle
         let mut tr = Tracker::default();
-        assert_eq!(tr.moved(100.0, 100.0, ms(0)), None);
+        assert_eq!(tr.moved(100.0, 100.0, ms(0)), Some(Gesture::Down(Tap { x: 100.0, y: 100.0 })), "Aufsetzen");
         assert_eq!(tr.moved(110.0, 108.0, ms(30)), None);
         assert_eq!(tr.up(), Some(Gesture::Tap(Tap { x: 110.0, y: 108.0 })));
         assert_eq!(tr.up(), None, "zweimal loslassen: nichts");
         // nach links wischen: Ziehen, dann Loslassen mit Tempo, kein Antippen
-        assert_eq!(tr.moved(600.0, 200.0, ms(100)), None);
+        assert!(matches!(tr.moved(600.0, 200.0, ms(100)), Some(Gesture::Down(_))));
         assert_eq!(tr.moved(590.0, 202.0, ms(116)), None);
         assert_eq!(tr.moved(500.0, 210.0, ms(132)), Some(Gesture::Drag { dx: -70.0 }));
         assert_eq!(tr.moved(400.0, 215.0, ms(148)), Some(Gesture::Drag { dx: -170.0 }));

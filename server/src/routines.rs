@@ -9,8 +9,9 @@
 //! - `all`: „kommt“ = die erste Station sieht das Handy (vorher keine), „geht“ = keine Station sieht es mehr.
 //!
 //! Aktionen (`what`): `on`/`off`/`toggle` (Gerät in Home Assistant, `entity`), `pause`/`play` (Spotify),
-//! `display_off`/`display_on` (Display der Station), `volume` (`value` %). Musik, Display und Lautstärke gelten
-//! für `target` = `here` (die Station, an der es passiert ist) oder `all` (alle Stationen).
+//! `display_off`/`display_on` (Display der Station), `volume` (`value` %), `ai` (Stella bekommt `text` als Auftrag
+//! und meldet sich damit am Lautsprecher, wie eine Meldung von IDA; sie darf dabei Tools nutzen). Musik, Display,
+//! Lautstärke und `ai` gelten für `target` = `here` (die Station, an der es passiert ist) oder `all` (alle Stationen).
 //!
 //! Gespeichert in `routines.json` im Datenordner (getrennt von den Einstellungen).
 
@@ -34,6 +35,8 @@ pub struct Action {
     pub target: String,
     /// Lautstärke in Prozent
     pub value: u32,
+    /// Auftrag an Stella (nur `ai`)
+    pub text: String,
 }
 
 impl Default for Action {
@@ -43,6 +46,7 @@ impl Default for Action {
             entity: String::new(),
             target: "here".into(),
             value: 30,
+            text: String::new(),
         }
     }
 }
@@ -83,7 +87,7 @@ impl Default for Routine {
     }
 }
 
-const WHATS: [&str; 8] = [
+const WHATS: [&str; 9] = [
     "on",
     "off",
     "toggle",
@@ -92,7 +96,12 @@ const WHATS: [&str; 8] = [
     "display_off",
     "display_on",
     "volume",
+    "ai",
 ];
+/// So lange darf ein Auftrag an Stella sein (Zeichen)
+const MAX_TEXT: usize = 500;
+/// Ist der Lautsprecher gerade belegt, wird so oft (alle 5 s) noch einmal versucht
+const AI_TRIES: u32 = 12;
 
 impl Routine {
     pub fn clean(&mut self, n: usize) {
@@ -124,10 +133,13 @@ impl Routine {
                 a.target = "here".into();
             }
             a.value = a.value.min(100);
+            a.text = a.text.trim().chars().take(MAX_TEXT).collect();
         }
-        // Ohne Gerät gibt es nichts zu schalten
-        self.actions.retain(|a| {
-            !matches!(a.what.as_str(), "on" | "off" | "toggle") || !a.entity.is_empty()
+        // Ohne Gerät gibt es nichts zu schalten, ohne Text nichts zu sagen
+        self.actions.retain(|a| match a.what.as_str() {
+            "on" | "off" | "toggle" => !a.entity.is_empty(),
+            "ai" => !a.text.is_empty(),
+            _ => true,
         });
     }
 
@@ -327,6 +339,13 @@ pub async fn run(hub: &Arc<Hub>, room: &Arc<Room>, r: &Routine) {
                     crate::board::set_volume(hub, x, a.value);
                 }
             }
+            "ai" => {
+                let brief = ai_brief(r, room.phone.lock().unwrap().present == Some(true), &a.text);
+                for x in rooms.into_iter().filter(|x| x.connected()) {
+                    let brief = brief.clone();
+                    tokio::spawn(async move { ask_ai(&x, brief).await });
+                }
+            }
             _ => {}
         }
     }
@@ -335,6 +354,39 @@ pub async fn run(hub: &Arc<Hub>, room: &Arc<Room>, r: &Routine) {
     } else {
         room.log(format!("{title}: {}", errors.join("; ")));
     }
+}
+
+/// Auftrag für Stella: was passiert ist und was sie tun soll
+fn ai_brief(r: &Routine, present: bool, text: &str) -> String {
+    let name = if r.name.is_empty() {
+        String::new()
+    } else {
+        format!(" „{}“", r.name)
+    };
+    let what = if present {
+        "Simons Handy ist gerade an diese Station gekommen"
+    } else {
+        "Simons Handy ist gerade von dieser Station weg"
+    };
+    format!(
+        "Routine{name}: {what}. Sein Auftrag dafür: {text}\nErledige das jetzt (Tools sind erlaubt) und sag ihm kurz, was er wissen muss."
+    )
+}
+
+/// Stella mit dem Auftrag am Lautsprecher starten, sobald er frei ist (läuft gerade ein Gespräch, kurz warten)
+async fn ask_ai(room: &Arc<Room>, brief: String) {
+    for _ in 0..AI_TRIES {
+        if room.connected() && room.state_name() == "idle" {
+            room.log("Routine: Stella bekommt den Auftrag");
+            let _ = room.cmd.send(crate::call::Cmd::Start {
+                source: "Routine".into(),
+                announce: Some(brief),
+            });
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+    room.log("Routine: Stella war die ganze Zeit belegt, Auftrag nicht gestartet");
 }
 
 #[cfg(test)]
@@ -469,5 +521,41 @@ mod tests {
             any_after: true,
         };
         assert!(matching(&[off], "a", came, 12).is_empty());
+    }
+
+    #[test]
+    fn auftrag_an_stella() {
+        let mut x = Routine {
+            name: "Heimkommen".into(),
+            actions: vec![
+                Action {
+                    what: "ai".into(),
+                    text: "  Sag mir, was heute noch ansteht ".into(),
+                    ..Action::default()
+                },
+                Action {
+                    what: "ai".into(),
+                    text: "   ".into(),
+                    ..Action::default()
+                },
+                Action {
+                    what: "ai".into(),
+                    text: "x".repeat(900),
+                    ..Action::default()
+                },
+            ],
+            ..Routine::default()
+        };
+        x.clean(0);
+        assert_eq!(x.actions.len(), 2, "ohne Text fliegt raus");
+        assert_eq!(x.actions[0].text, "Sag mir, was heute noch ansteht");
+        assert_eq!(x.actions[1].text.chars().count(), MAX_TEXT);
+        let b = ai_brief(&x, true, &x.actions[0].text);
+        assert!(
+            b.contains("„Heimkommen“")
+                && b.contains("gekommen")
+                && b.contains("was heute noch ansteht")
+        );
+        assert!(ai_brief(&x, false, "y").contains(" weg"));
     }
 }

@@ -50,6 +50,8 @@ pub struct Status {
     /// Cover des Albums (URL bei Spotify), fürs Display.
     pub cover: String,
     pub duration_ms: u64,
+    /// Woraus gerade gespielt wird (Playlist-, Album-URI, Lieblingssongs: `spotify:user:…:collection`).
+    pub context: String,
     /// Stelle im Lied, als der Zustand gemeldet wurde.
     pub position_ms: u64,
     /// Wann dieser Zustand ankam (für die Stelle beim späteren Weitergeben).
@@ -80,6 +82,7 @@ impl Status {
             &self.track,
             &self.artist,
             &self.cover,
+            &self.context,
             self.duration_ms,
             self.position_ms,
         ) != (
@@ -88,6 +91,7 @@ impl Status {
             &o.track,
             &o.artist,
             &o.cover,
+            &o.context,
             o.duration_ms,
             o.position_ms,
         )

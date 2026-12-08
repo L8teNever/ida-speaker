@@ -85,6 +85,7 @@ async function start(name) {
     // größtes Cover (fürs Display der Station), Länge und Stelle im Lied
     const cover = [...(t?.album?.images || [])].sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url || "";
     send({ playing: !!s && !s.paused, track: t?.name || "", artist: (t?.artists || []).map((a) => a.name).join(", "), cover,
+           context: s?.context?.uri || "",
            duration_ms: Math.max(0, Math.round(s?.duration || 0)), position_ms: Math.max(0, Math.round(s?.position || 0)),
            ...(s && !s.paused ? { error: "" } : {}) });
   });

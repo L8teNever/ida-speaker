@@ -73,6 +73,23 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
   Play-Knopf in jeder Zeile (spielt sofort), in einer Playlist oben rechts grün „Abspielen“.
 - Lautstärke (ab 0.6.27, `Renderer::volume_hud`): senkrechte Pille am rechten Rand neben den Lautstärke-Ecken, füllt
   sich von unten, Zahl darüber; verdeckt keine Knöpfe oben mehr.
+- Kopfzeile (ab 0.6.28, `screen::head_left/head_right`, `Renderer::head_button`): Kalender und Aufgaben
+  haben oben denselben Aufbau, ein Pillen-Knopf ganz links, einer ganz rechts (52 px hoch, Icon aus Formen), Titel in der
+  Mitte. Antippen in der Kopfzeile gehört dort der Seite, nicht der Ecke für lauter (`screen::in_head`).
+- Lautstärke nochmal ändern, während die Anzeige zu sehen ist: sie gleitet nicht neu herein, nur Wert und Zeit
+  ändern sich (`show_volume` in main.rs).
+- Smart Home (ab 0.6.28): Die Favoriten-Seite zeigt nur noch die Kacheln, ohne Knöpfe. „Geräte & Favoriten“ (Stern,
+  Schalten, lang drücken dimmt) und „Favoriten ordnen“ liegen unter Einstellungen → Kachel „Smart Home“ (`Page::Smart`,
+  `Action::SmartList` füllt die Liste in main.rs). Zurück führt von der Liste auf diese Unterseite.
+- Laufende Playlist (ab 0.6.28): In „Playlists“ ist die Playlist, aus der Spotify gerade spielt, grün umrandet, mit
+  grünem Namen, „Läuft gerade“ und Pegel-Balken (`menu::is_playing`). Der Kontext kommt aus dem Web-Player
+  (`context.uri` in `server/src/player.html`) über `spotify::Status.context` und die `media`-Nachricht (`context`);
+  Lieblingssongs erkennt die Station an `spotify:user:…:collection`.
+- Uhr oben rechts (ab 0.6.28, `Renderer::corner_clock`): Spotify, Songtext, Wetter und Timer zeigen die Uhrzeit an
+  derselben Stelle in der Ecke; auf Spotify steht sie nicht mehr über dem Titel, „Playlists“ sitzt links in der Spalte.
+- Gedrückthalten auf der Ecke für lauter/leiser (ab 0.6.28): nach 0,45 s alle 0,2 s ein Schritt (±10), bis der Finger
+  hochgeht (höchstens 12 Schritte). Dafür meldet `touch::Tracker` jetzt auch das Aufsetzen (`Gesture::Down`); wurde
+  dabei verstellt, zählt das Loslassen nicht noch als Antippen.
 - Board-Licht (ab 0.6.27, Firmware 0.6.3): Kachel „Board-Licht“ schaltet den LED-Ring aus, den Zustand zeigt dann nur
   der Display-Rand. Gemerkt in `/var/lib/ida/boardlight-off`; der Pi schickt `{"type":"led","off":…}` beim Umschalten
   und alle 5 s ans Board (nach einem Neustart des Boards gleich wieder richtig). Die Firmware hält dafür ein eigenes
