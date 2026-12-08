@@ -66,6 +66,17 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
   direkt nach jedem Gespräch. Station → Server: `tasks { action: list | add (q = Titel) | done | undo (id) }`, Antwort
   immer `tasks { tasks: [{id, title, priority, due, overdue, done}], error }`. Der Server fragt IDA Tasks selbst
   (`TASKS_URL`, `TASKS_TOKEN` = `TASKS_IDA_TOKEN`, im Netz von IDA `http://tasks:8000`); Löschen geht von der Station nicht.
+- Menü-Stil (ab 0.6.27, `pi/src/menu.rs`): Die Einstellungen sind 10 Kacheln (5 × 2) mit Icons aus Formen, Wert darunter
+  und Schalter bei An/Aus (Fotorahmen, Drehen, Board-Licht); Infos (IP, Board, Server …) stehen klein darunter. Jede
+  Unterseite hat links oben einen runden Zurück-Pfeil, die Übersicht rechts oben ein rundes X; deutlich nach rechts wischen
+  (> 120 px) tippt diesen Knopf. Hauptaktion einer Seite blau, Knöpfe der Kopfzeile als Pille. Playlists: grüner
+  Play-Knopf in jeder Zeile (spielt sofort), in einer Playlist oben rechts grün „Abspielen“.
+- Lautstärke (ab 0.6.27, `Renderer::volume_hud`): senkrechte Pille am rechten Rand neben den Lautstärke-Ecken, füllt
+  sich von unten, Zahl darüber; verdeckt keine Knöpfe oben mehr.
+- Board-Licht (ab 0.6.27, Firmware 0.6.3): Kachel „Board-Licht“ schaltet den LED-Ring aus, den Zustand zeigt dann nur
+  der Display-Rand. Gemerkt in `/var/lib/ida/boardlight-off`; der Pi schickt `{"type":"led","off":…}` beim Umschalten
+  und alle 5 s ans Board (nach einem Neustart des Boards gleich wieder richtig). Die Firmware hält dafür ein eigenes
+  Flag (`board_led_off`), die gemeldete Helligkeit bleibt; antwortet der Pi nicht mehr, geht der Ring wieder an.
 - Einstellungen → „Display drehen“ dreht Bild (`Fb::flip`) und Touch (`Gesture::rotated`) um 180°, gemerkt in
   `/var/lib/ida/flip`.
 - Solange man mit IDA redet, liegt eine Karte über den Seiten (`pi/src/card.rs`, `Renderer::set_card`): erst das Verstandene

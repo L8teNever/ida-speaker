@@ -262,6 +262,10 @@ static void on_text(const char *json, size_t len)
         if (cJSON_IsNumber(ll)) {
             board_led_dim(ll->valueint); // Nachtmodus: Ring dunkler
         }
+        cJSON *off = cJSON_GetObjectItem(m, "off"); // nur von der Station: Ring ganz aus
+        if (cJSON_IsBool(off)) {
+            board_led_off(cJSON_IsTrue(off));
+        }
     } else if (strcmp(type, "timer") == 0) {
         // Restzeit vom Server (er hat die Uhr); der Ring zählt ab hier selbst herunter
         cJSON *l = cJSON_GetObjectItem(m, "left");

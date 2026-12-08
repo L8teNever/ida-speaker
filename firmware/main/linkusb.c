@@ -1,4 +1,5 @@
 #include "linkusb.h"
+#include "board.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -172,6 +173,7 @@ static void watch_task(void *arg)
         if (s_up && (last == 0 || t - last > HEARTBEAT_MS)) {
             snprintf(s_error, sizeof(s_error), "Pi antwortet nicht (USB)");
             s_problem = LINK_UNREACHABLE;
+            board_led_off(false); // ohne Pi kein Display-Rand: der Ring zeigt wieder alles
             set_up(false);
         }
         // Der Pi verbindet erst, wenn er das hello kennt: solange getrennt, alle 3 s schicken

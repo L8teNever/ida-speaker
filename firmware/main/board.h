@@ -40,3 +40,6 @@ void board_led_show(void);
 // Helligkeit aller LEDs in Prozent (1–100), gilt ab dem nächsten board_led_set/fill; nachts vom Server gesetzt.
 void board_led_dim(int percent);
 int board_led_level(void); // aktuelle Helligkeit in Prozent (für das Display am Pi)
+// Ring ganz aus (Einstellung an der Station; das Display zeigt den Zustand). Gilt ab dem nächsten Zeichnen, die
+// gemeldete Helligkeit bleibt. Geht der Pi verloren, schaltet linkusb.c den Ring wieder an.
+void board_led_off(bool off);

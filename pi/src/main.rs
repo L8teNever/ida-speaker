@@ -791,6 +791,13 @@ async fn menu_action(app: App, act: menu::Action) {
         }),
         menu::Action::PhoneStep(d) => phone::step_limit(d),
         menu::Action::PhoneAll => phone::limit_off(),
+        menu::Action::SaveLed => {
+            send_led();
+            let _ = std::fs::create_dir_all("/var/lib/ida");
+            if let Err(e) = std::fs::write(LED_FILE, if menu::leds_off() { "1" } else { "0" }) {
+                tracing::warn!("Board-Licht speichern: {e}");
+            }
+        }
         menu::Action::SaveFlip => {
             let _ = std::fs::create_dir_all("/var/lib/ida");
             if let Err(e) = std::fs::write(FLIP_FILE, if menu::flipped() { "1" } else { "0" }) {
@@ -927,6 +934,22 @@ const BRIGHT_FILE: &str = "/var/lib/ida/brightness";
 const FRAME_FILE: &str = "/var/lib/ida/photoframe";
 /// „1“, wenn das Display um 180 Grad gedreht ist
 const FLIP_FILE: &str = "/var/lib/ida/flip";
+/// „1“, wenn das Licht am Board aus ist (nur der Display-Rand zeigt den Zustand)
+const LED_FILE: &str = "/var/lib/ida/boardlight-off";
+
+/// Board-Licht an das Board schicken (ältere Firmware kennt `off` nicht und ignoriert es)
+fn send_led() {
+    let msg = json!({"type": "led", "off": menu::leds_off()}).to_string();
+    usb::send_frame(usb::frame::JSON_DOWN, msg.as_bytes(), false);
+}
+
+/// Alle 5 s wiederholen: so ist es auch nach einem Neustart des Boards gleich wieder richtig
+async fn led_loop() {
+    loop {
+        send_led();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
 const SYNC_FILE: &str = "/var/lib/ida/lyricsync";
 
 type App = Arc<Mutex<Inner>>;
@@ -1000,6 +1023,8 @@ async fn main() {
         });
     }
     tokio::spawn(phone::run());
+    menu::LED_OFF.store(std::fs::read_to_string(LED_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
+    tokio::spawn(led_loop());
     {
         let (a1, a2) = (app.clone(), app.clone());
         tokio::spawn(board::provision_loop(move |m| a1.lock().unwrap().board_msg = m, move || a2.lock().unwrap().room.clone()));
@@ -1464,6 +1489,9 @@ fn on_gesture(app: &App, g: touch::Gesture, w: usize, h: usize, lit: bool, now: 
                 None
             } else if !lit {
                 Some(at) // weckt nur
+            } else if let Some(m) = a.menu.as_ref() {
+                // im Menü: deutlich nach rechts wischen = Zurück (wie Antippen des Zurück-Knopfs)
+                (dx > menu::SWIPE_BACK && vx > 0.0).then(|| menu::back_point(m, w, h)).flatten()
             } else {
                 None
             }

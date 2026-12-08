@@ -17,6 +17,13 @@ pub fn frame_on() -> bool {
     FRAME.load(Ordering::Relaxed)
 }
 
+/// Licht am Board (LED-Ring) aus: den Zustand zeigt nur noch der Rand des Displays (main.rs schickt es ans Board)
+pub static LED_OFF: AtomicBool = AtomicBool::new(false);
+
+pub fn leds_off() -> bool {
+    LED_OFF.load(Ordering::Relaxed)
+}
+
 /// Display um 180 Grad gedreht (Bild und Touch)
 pub static FLIP: AtomicBool = AtomicBool::new(false);
 
@@ -236,6 +243,8 @@ pub enum Action {
     SaveBrightness,
     SaveFrame,
     SaveFlip,
+    /// Board-Licht an/aus speichern und ans Board schicken
+    SaveLed,
     /// Songtext mit Messton und Mikrofon abgleichen
     SyncMeasure,
     SaveSync,
@@ -268,6 +277,10 @@ pub enum Action {
 pub enum Btn {
     Close,
     Back,
+    /// Board-Licht (LED-Ring) an/aus
+    BoardLight,
+    /// Playlist direkt abspielen (Knopf rechts in ihrer Zeile)
+    RowPlay(usize),
     Wifi,
     Room,
     Updates,
@@ -414,7 +427,7 @@ impl Menu {
 
     /// Alles, was das Bild bestimmt (zum Neuzeichnen nur bei Änderung)
     pub fn key(&self) -> String {
-        format!("{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", phone_key(), sync_ms(), flipped(), frame_on(), self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
+        format!("{}|{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}", leds_off(), phone_key(), sync_ms(), flipped(), frame_on(), self.lib.items, self.pct, self.page, self.text, self.shift, self.symbols, self.nets, self.msg, self.confirm_reboot, bright(), self.lib.view, self.lib.scroll.round(), self.lib.items.len(), self.lib.loading, self.lib.error)
     }
 
     /// Antippen an (x, y); `room` = aktueller Raum (zum Vorbelegen der Tastatur)
@@ -423,7 +436,7 @@ impl Menu {
         let Some(b) = buttons(self, w, h).into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| b) else {
             return Action::None;
         };
-        if matches!(b, Btn::LibItem(_) | Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) && y < TOP {
+        if matches!(b, Btn::LibItem(_) | Btn::RowPlay(_) | Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) && y < TOP {
             return Action::None; // Kopfzeile, die Liste läuft dahinter
         }
         if b != Btn::Reboot {
@@ -514,6 +527,16 @@ impl Menu {
                     return Action::LibRequest { action: "tracks".into(), id: it.id, q: String::new() };
                 }
                 return Action::LibPlay(it.uri);
+            }
+            Btn::RowPlay(i) => {
+                if let Some(it) = self.lib.items.get(i).filter(|it| !it.uri.is_empty()) {
+                    return Action::LibPlay(it.uri.clone());
+                }
+            }
+            Btn::BoardLight => {
+                LED_OFF.store(!leds_off(), Ordering::Relaxed);
+                self.msg = if leds_off() { "Board-Licht aus: den Zustand zeigt der Rand (ab Board-Firmware 0.6.3)".into() } else { String::new() };
+                return Action::SaveLed;
             }
             Btn::Wifi => {
                 self.page = Page::Wifi;
@@ -699,24 +722,46 @@ fn key_char(c: char, shift: bool) -> char {
 const M: f32 = 18.0;
 const TOP: f32 = 76.0;
 
+/// So weit (Pixel) nach rechts wischen, damit es im Menü zurückgeht
+pub const SWIPE_BACK: f32 = 120.0;
+
+/// Wo „Zurück“ (oder auf der Übersicht „Schließen“) liegt: dort tippt Wischen nach rechts
+pub fn back_point(m: &Menu, w: usize, h: usize) -> Option<crate::touch::Tap> {
+    buttons(m, w, h)
+        .into_iter()
+        .find(|(_, b)| matches!(b, Btn::Back | Btn::Close))
+        .map(|(r, _)| crate::touch::Tap { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+}
+
+/// Kacheln der Einstellungen (5 × 2), in dieser Reihenfolge
+// unten links (Index 5) liegt die Ecke, die das Menü öffnet: dort kein Schalter, sondern eine Unterseite
+const TILES: [Btn; 10] = [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Sync, Btn::Phone, Btn::BoardLight, Btn::Updates, Btn::Reboot];
+/// Platz unten für die Infos (IP, Board, Server …)
+const FOOTER: f32 = 64.0;
+
+fn tile_rect(w: f32, h: f32, i: usize) -> Rect {
+    let (cols, gap) = (5.0, 10.0);
+    let tw = (w - 2.0 * M - (cols - 1.0) * gap) / cols;
+    let th = (h - TOP - FOOTER - 8.0 - gap) / 2.0;
+    Rect { x: M + (i % 5) as f32 * (tw + gap), y: TOP + 4.0 + (i / 5) as f32 * (th + gap), w: tw, h: th }
+}
+
 /// Alle Knöpfe der aktuellen Seite mit ihrer Fläche (für Zeichnen und Antippen)
 pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
     let (w, h) = (w as f32, h as f32);
     let mut v = Vec::new();
     let top_btn = |x: f32| Rect { x, y: 12.0, w: 150.0, h: 52.0 };
+    // Zurück: runder Knopf links oben (auf jeder Unterseite gleich); Schließen rund rechts oben
+    let back = Rect { x: M - 6.0, y: 6.0, w: 64.0, h: 64.0 };
     match &m.page {
         Page::Main => {
-            v.push((top_btn(w - M - 150.0), Btn::Close));
-            let bw = (w * 0.36).min(300.0);
-            let bx = w - M - bw;
-            let list = [Btn::Wifi, Btn::Room, Btn::Bright, Btn::Frame, Btn::Flip, Btn::Sync, Btn::Phone, Btn::Updates, Btn::Reboot];
-            let bh = ((h - TOP - 16.0) / list.len() as f32 - 6.0).min(70.0);
-            for (i, b) in list.into_iter().enumerate() {
-                v.push((Rect { x: bx, y: TOP + 6.0 + i as f32 * (bh + 6.0), w: bw, h: bh }, b));
+            v.push((Rect { x: w - M - 58.0, y: 6.0, w: 64.0, h: 64.0 }, Btn::Close));
+            for (i, b) in TILES.into_iter().enumerate() {
+                v.push((tile_rect(w, h, i), b));
             }
         }
         Page::Wifi => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             v.push((top_btn(w - M - 150.0), Btn::Rescan));
             let row = 56.0;
             let n = m.nets.as_ref().map(|n| n.len()).unwrap_or(0);
@@ -726,7 +771,7 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             }
         }
         Page::Keyboard(_) => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             let rows = 5.0;
             let gap = 6.0;
             let kh = ((h - 150.0) / rows - gap).min(58.0);
@@ -754,9 +799,9 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             v.push((Rect { x: M + kw * 8.0, y, w: kw * 3.0, h: kh }, Btn::Ok));
         }
         Page::Library => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             match &m.lib.view {
-                LibView::Tracks(p) if !p.uri.is_empty() => v.push((top_btn(w - M - 150.0), Btn::LibPlayAll)),
+                LibView::Tracks(p) if !p.uri.is_empty() => v.push((Rect { x: w - M - 190.0, y: 12.0, w: 190.0, h: 52.0 }, Btn::LibPlayAll)),
                 LibView::Tracks(_) | LibView::Day(_) | LibView::Order => {}
                 _ => v.push((top_btn(w - M - 150.0), Btn::LibSearch)),
             }
@@ -775,13 +820,17 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
                                 v.push((Rect { x: M + full - 232.0 + k as f32 * 80.0, y, w: 72.0, h: rh }, b));
                             }
                         }
+                        LibView::Playlists | LibView::Search if m.lib.items[i].kind == "playlist" && !m.lib.items[i].uri.is_empty() => {
+                            v.push((Rect { x: M, y, w: full - 80.0, h: rh }, Btn::LibItem(i)));
+                            v.push((Rect { x: M + full - 72.0, y, w: 72.0, h: rh }, Btn::RowPlay(i)));
+                        }
                         _ => v.push((Rect { x: M, y, w: full, h: rh }, Btn::LibItem(i))),
                     }
                 }
             }
         }
         Page::Percent => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             v.push((Rect { x: M, y: TOP + 40.0, w: 120.0, h: 100.0 }, Btn::PctStep(-10)));
             v.push((Rect { x: w - M - 120.0, y: TOP + 40.0, w: 120.0, h: 100.0 }, Btn::PctStep(10)));
             let bw = (w - 2.0 * M) / 5.0;
@@ -790,21 +839,21 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             }
         }
         Page::Brightness => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             let bw = 120.0;
             let y = TOP + 70.0;
             v.push((Rect { x: M, y, w: bw, h: 110.0 }, Btn::BrightDown));
             v.push((Rect { x: w - M - bw, y, w: bw, h: 110.0 }, Btn::BrightUp));
         }
         Page::Sync => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             v.push((Rect { x: M, y: TOP + 60.0, w: w - 2.0 * M, h: 76.0 }, Btn::SyncStart));
             let bw = (w - 2.0 * M - 16.0) / 2.0;
             v.push((Rect { x: M, y: TOP + 220.0, w: bw, h: 66.0 }, Btn::SyncStep(-100)));
             v.push((Rect { x: M + bw + 16.0, y: TOP + 220.0, w: bw, h: 66.0 }, Btn::SyncStep(100)));
         }
         Page::Phone => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             let p = crate::phone::state();
             let pairing = p.pairing.is_some();
             if p.saved.is_some() && !pairing {
@@ -822,7 +871,7 @@ pub fn buttons(m: &Menu, w: usize, h: usize) -> Vec<(Rect, Btn)> {
             }
         }
         Page::Update => {
-            v.push((top_btn(M), Btn::Back));
+            v.push((back, Btn::Back));
             let bw = w - 2.0 * M;
             v.push((Rect { x: M, y: TOP + 50.0, w: bw, h: 66.0 }, Btn::UpdateStation));
             v.push((Rect { x: M, y: TOP + 130.0, w: bw, h: 66.0 }, Btn::FlashBoard));
@@ -835,21 +884,23 @@ fn label(m: &Menu, b: Btn) -> String {
     match b {
         Btn::Close => "Schließen".into(),
         Btn::Back => "Zurück".into(),
+        Btn::BoardLight => "Board-Licht".into(),
+        Btn::RowPlay(_) => String::new(),
         Btn::Wifi => "WLAN".into(),
-        Btn::Room => "Raum ändern".into(),
+        Btn::Room => "Raum".into(),
         Btn::Updates => "Updates".into(),
         Btn::Bright => "Helligkeit".into(),
-        Btn::Sync => "Songtext-Sync".into(),
+        Btn::Sync => "Songtext".into(),
         Btn::SyncStart => "Abgleichen (Messton + Mikrofon)".into(),
         Btn::SyncStep(d) => if d > 0 { "Text früher".into() } else { "Text später".into() },
-        Btn::Phone => "Handy in der Nähe".into(),
+        Btn::Phone => "Handy".into(),
         Btn::PhonePair => if crate::phone::state().saved.is_some() { "Neu koppeln".into() } else { "Handy koppeln".into() },
         Btn::PhoneRemove => "Handy entfernen".into(),
         Btn::PhoneHere => "Grenze hier".into(),
         Btn::PhoneStep(d) => if d > 0 { "Näher".into() } else { "Weiter".into() },
         Btn::PhoneAll => "Überall".into(),
-        Btn::Flip => if flipped() { "Gedreht: 180°".into() } else { "Display drehen".into() },
-        Btn::Frame => if frame_on() { "Fotorahmen: An".into() } else { "Fotorahmen: Aus".into() },
+        Btn::Flip => "Drehen".into(),
+        Btn::Frame => "Fotorahmen".into(),
         Btn::LibSearch => "Suche".into(),
         Btn::LibPlayAll => "Abspielen".into(),
         Btn::Star(i) => if m.lib.items.get(i).is_some_and(|x| x.uri == "fav") { "★".into() } else { "☆".into() },
@@ -861,7 +912,7 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::LibItem(i) => m.lib.items.get(i).map(|x| x.name.clone()).unwrap_or_default(),
         Btn::BrightDown => "−".into(),
         Btn::BrightUp => "+".into(),
-        Btn::Reboot => if m.confirm_reboot { "Wirklich neu starten?".into() } else { "Pi neu starten".into() },
+        Btn::Reboot => if m.confirm_reboot { "Wirklich?".into() } else { "Neustart".into() },
         Btn::Rescan => "Neu suchen".into(),
         Btn::Net(i) => m.nets.as_ref().and_then(|n| n.get(i)).map(|n| n.ssid.clone()).unwrap_or_default(),
         Btn::Key(c) => c.to_string(),
@@ -892,9 +943,106 @@ pub struct Info<'a> {
 }
 
 const BG_BTN: u32 = 0x262626;
+const BG_TILE: u32 = 0x1c1c1e;
+const SPOTIFY_GREEN: u32 = 0x1ed760;
 const BG_ACCENT: u32 = 0x1f6feb;
 const BG_WARN: u32 = 0xb3261e;
 const GRAY: u32 = 0x9a9a9a;
+
+/// Farbe a mit Anteil t über b gemischt
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |s: u32| (((a >> s) & 0xff) as f32 * t + ((b >> s) & 0xff) as f32 * (1.0 - t)).round() as u32;
+    ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+/// Farbe des Icons einer Kachel
+fn tile_color(b: Btn) -> u32 {
+    match b {
+        Btn::Wifi => 0x0a84ff,
+        Btn::Room => 0xff9f0a,
+        Btn::Bright => 0xffd60a,
+        Btn::Frame => 0xbf5af2,
+        Btn::Flip => 0x64d2ff,
+        Btn::BoardLight => 0x30d158,
+        Btn::Sync => 0xff375f,
+        Btn::Phone => 0x5e5ce6,
+        Btn::Updates => 0x30d158,
+        _ => 0x98989d,
+    }
+}
+
+/// Grüner runder Play-Knopf (Playlist-Zeilen)
+fn play_circle(r: &mut Renderer, cx: f32, cy: f32, rad: f32) {
+    r.fill_circle(cx, cy, rad, SPOTIFY_GREEN);
+    let u = rad / 22.0;
+    r.fill_tri([(cx - 6.0 * u, cy - 10.0 * u), (cx - 6.0 * u, cy + 10.0 * u), (cx + 11.0 * u, cy)], 0x000000);
+}
+
+/// Icon einer Kachel aus Formen (die Schrift hat keine Symbole), Mitte (cx, cy), etwa 34 px groß; `bg` = Grund darunter
+fn icon(r: &mut Renderer, b: Btn, cx: f32, cy: f32, c: u32, bg: u32) {
+    match b {
+        Btn::Wifi => {
+            // Signal: drei Balken
+            for k in 0..3 {
+                let bh = 8.0 + 7.0 * k as f32;
+                r.fill_rrect(cx - 13.0 + k as f32 * 10.0, cy + 10.0 - bh, 7.0, bh, 2.5, c);
+            }
+        }
+        Btn::Room => {
+            r.fill_tri([(cx - 15.0, cy - 1.0), (cx + 15.0, cy - 1.0), (cx, cy - 15.0)], c);
+            r.fill_rrect(cx - 11.0, cy - 3.0, 22.0, 17.0, 2.0, c);
+            r.fill_rrect(cx - 3.5, cy + 4.0, 7.0, 10.0, 1.5, bg);
+        }
+        Btn::Bright => {
+            r.fill_circle(cx, cy, 7.0, c);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let (s, co) = a.sin_cos();
+                r.thick_line((cx + co * 11.5, cy + s * 11.5), (cx + co * 15.0, cy + s * 15.0), 3.0, c);
+            }
+        }
+        Btn::Frame => {
+            r.fill_rrect(cx - 15.0, cy - 12.0, 30.0, 24.0, 4.0, c);
+            r.fill_rrect(cx - 12.0, cy - 9.0, 24.0, 18.0, 2.0, bg);
+            r.fill_tri([(cx - 10.0, cy + 7.0), (cx - 2.0, cy - 3.0), (cx + 5.0, cy + 7.0)], c);
+            r.fill_tri([(cx + 1.0, cy + 7.0), (cx + 5.0, cy + 1.0), (cx + 10.0, cy + 7.0)], c);
+            r.fill_circle(cx + 6.0, cy - 4.0, 2.5, c);
+        }
+        Btn::Flip => {
+            r.ring(cx, cy, 11.0, 3.2, c);
+            r.fill_rrect(cx + 2.0, cy - 16.0, 12.0, 10.0, 0.0, bg); // Lücke oben rechts
+            r.fill_tri([(cx + 1.0, cy - 17.0), (cx + 1.0, cy - 5.0), (cx + 10.0, cy - 11.0)], c);
+        }
+        Btn::BoardLight => {
+            // LED-Ring: acht Punkte im Kreis
+            for k in 0..8 {
+                let (s, co) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                r.fill_circle(cx + co * 12.0, cy + s * 12.0, 3.6, c);
+            }
+        }
+        Btn::Sync => {
+            r.fill_circle(cx - 6.0, cy + 8.0, 6.0, c);
+            r.fill_rrect(cx - 1.5, cy - 14.0, 3.5, 22.0, 1.5, c);
+            r.fill_tri([(cx + 1.0, cy - 14.0), (cx + 12.0, cy - 8.0), (cx + 1.0, cy - 4.0)], c);
+        }
+        Btn::Phone => {
+            r.fill_rrect(cx - 10.0, cy - 16.0, 20.0, 32.0, 5.0, c);
+            r.fill_rrect(cx - 7.0, cy - 12.0, 14.0, 22.0, 2.0, bg);
+            r.fill_circle(cx, cy + 13.0, 1.8, bg);
+        }
+        Btn::Updates => {
+            r.thick_line((cx, cy - 14.0), (cx, cy + 4.0), 3.5, c);
+            r.fill_tri([(cx - 9.0, cy), (cx + 9.0, cy), (cx, cy + 10.0)], c);
+            r.thick_line((cx - 13.0, cy + 14.0), (cx + 13.0, cy + 14.0), 3.5, c);
+        }
+        Btn::Reboot => {
+            r.ring(cx, cy + 1.0, 12.0, 3.4, c);
+            r.fill_rrect(cx - 6.0, cy - 15.0, 12.0, 12.0, 0.0, bg);
+            r.thick_line((cx, cy - 15.0), (cx, cy - 1.0), 3.4, c);
+        }
+        _ => {}
+    }
+}
 
 /// Vorschaubild einer Zeile; ohne Bild eine Note, bei den Lieblingssongs ein Herz
 fn draw_thumb(r: &mut Renderer, it: &LibItem, cover: Option<&std::sync::Arc<Cover>>, x: f32, y: f32, size: f32) {
@@ -932,6 +1080,11 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
     if m.page == Page::Library {
         // Liste zuerst, dann die Kopfzeile darüber (die Liste läuft dahinter durch)
         for (rc, b) in buttons(m, r.w, r.h) {
+            if let Btn::RowPlay(_) = b {
+                r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, BG_BTN);
+                play_circle(r, rc.x + rc.w / 2.0, rc.y + rc.h / 2.0, 22.0);
+                continue;
+            }
             if matches!(b, Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) {
                 let fav = matches!(b, Btn::Star(i) if m.lib.items[i].uri == "fav");
                 r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0, if fav { 0x5c4a12 } else { BG_BTN });
@@ -1007,18 +1160,63 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         Page::Keyboard(Purpose::Task) => "Neue Aufgabe".into(),
         Page::Percent => m.pct.name.clone(),
     };
-    let title_x = if m.page == Page::Main { M } else { M + 165.0 };
+    let title_x = if m.page == Page::Main { M } else { M + 70.0 };
     r.text(&title, 30.0, title_x, 50.0, 0xffffff, 0, w - title_x - 180.0);
 
     match &m.page {
         Page::Main => {
-            let col = w - 2.0 * M - (w * 0.36).min(300.0) - 20.0;
-            let mut y = TOP + 26.0;
-            for (k, v) in info.lines {
-                r.text(k, 20.0, M, y, GRAY, 0, col * 0.38);
-                r.text(v, 20.0, M + col * 0.4, y, 0xffffff, 0, col * 0.6);
-                y += 32.0;
+            let line = |k: &str| info.lines.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or_default();
+            for (i, b) in TILES.into_iter().enumerate() {
+                let rc = tile_rect(w, h, i);
+                let warn = b == Btn::Reboot && m.confirm_reboot;
+                let on = match b {
+                    Btn::Frame => Some(frame_on()),
+                    Btn::Flip => Some(flipped()),
+                    Btn::BoardLight => Some(!leds_off()),
+                    _ => None,
+                };
+                let bg = if warn { BG_WARN } else { BG_TILE };
+                r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 18.0, bg);
+                let (cx, cy) = (rc.x + rc.w / 2.0, rc.y + rc.h * 0.36);
+                let tint = if warn { 0xffffff } else { tile_color(b) };
+                r.fill_circle(cx, cy, 27.0, if warn { 0xd0453c } else { mix(tint, bg, 0.22) });
+                icon(r, b, cx, cy, tint, mix(tint, bg, 0.22));
+                r.text(&label(m, b), 19.0, cx, rc.y + rc.h * 0.72, 0xffffff, 1, rc.w - 14.0);
+                let sub = match b {
+                    Btn::Wifi => {
+                        let n = info.ssid.to_string();
+                        if n.is_empty() { "nicht verbunden".into() } else { n }
+                    }
+                    Btn::Room => line("Raum"),
+                    Btn::Bright => format!("{} %", bright()),
+                    Btn::Frame | Btn::Flip | Btn::BoardLight => {
+                        let on = on.unwrap_or(false);
+                        match b {
+                            Btn::Flip => if on { "180°".into() } else { "normal".into() },
+                            Btn::BoardLight if !on => "nur Display".into(),
+                            _ => if on { "An".into() } else { "Aus".into() },
+                        }
+                    }
+                    Btn::Sync => format!("{} ms", sync_ms()),
+                    Btn::Phone => crate::phone::state().saved.map(|s| s.name).unwrap_or_else(|| "nicht gekoppelt".into()),
+                    Btn::Updates => format!("Station {}", line("Station")),
+                    Btn::Reboot => if warn { "nochmal tippen".into() } else { "Pi".into() },
+                    _ => String::new(),
+                };
+                r.text(&sub, 15.0, cx, rc.y + rc.h * 0.72 + 22.0, if warn { 0xffffff } else { GRAY }, 1, rc.w - 14.0);
+                if let Some(on) = on {
+                    // kleiner Schalter oben rechts in der Kachel
+                    let (sx, sy) = (rc.x + rc.w - 46.0, rc.y + 12.0);
+                    r.fill_rrect(sx, sy, 34.0, 20.0, 10.0, if on { 0x30d158 } else { 0x48484a });
+                    r.fill_circle(if on { sx + 24.0 } else { sx + 10.0 }, sy + 10.0, 7.5, 0xffffff);
+                }
             }
+            // Infos unten, zwei Zeilen (was nicht schon auf den Kacheln steht)
+            let rest: Vec<String> = info.lines.iter().filter(|(k, _)| !matches!(k.as_str(), "Station" | "Raum" | "WLAN")).map(|(k, v)| format!("{k} {v}")).collect();
+            let half = rest.len().div_ceil(2);
+            let (a, b) = rest.split_at(half.min(rest.len()));
+            r.text(&a.join("  ·  "), 16.0, M, h - FOOTER + 24.0, GRAY, 0, w - 2.0 * M);
+            r.text(&b.join("  ·  "), 16.0, M, h - FOOTER + 48.0, GRAY, 0, w - 2.0 * M);
         }
         Page::Library => {}
         Page::Percent => {
@@ -1101,17 +1299,57 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
     }
 
     for (rc, b) in buttons(m, r.w, r.h) {
-        if matches!(b, Btn::LibItem(_) | Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) {
+        if matches!(b, Btn::LibItem(_) | Btn::RowPlay(_) | Btn::Star(_) | Btn::Up(_) | Btn::Down(_) | Btn::Del(_)) {
             continue; // schon gezeichnet (unter der Kopfzeile)
         }
+        if m.page == Page::Main && TILES.contains(&b) {
+            continue; // Kacheln, oben gezeichnet
+        }
+        let (cx, cy) = (rc.x + rc.w / 2.0, rc.y + rc.h / 2.0);
+        match b {
+            Btn::Back => {
+                // runder Knopf mit Pfeil nach links
+                r.fill_circle(cx, cy, 26.0, BG_BTN);
+                r.thick_line((cx + 4.0, cy - 11.0), (cx - 7.0, cy), 4.0, 0xffffff);
+                r.thick_line((cx - 7.0, cy), (cx + 4.0, cy + 11.0), 4.0, 0xffffff);
+                continue;
+            }
+            Btn::Close => {
+                r.fill_circle(cx, cy, 26.0, BG_BTN);
+                r.thick_line((cx - 9.0, cy - 9.0), (cx + 9.0, cy + 9.0), 4.0, 0xffffff);
+                r.thick_line((cx - 9.0, cy + 9.0), (cx + 9.0, cy - 9.0), 4.0, 0xffffff);
+                continue;
+            }
+            Btn::LibPlayAll => {
+                // grüner Knopf wie in Spotify: Dreieck und „Abspielen“
+                r.fill_rrect(rc.x, rc.y, rc.w, rc.h, rc.h / 2.0, SPOTIFY_GREEN);
+                let px = rc.x + 30.0;
+                r.fill_tri([(px - 7.0, cy - 11.0), (px - 7.0, cy + 11.0), (px + 12.0, cy)], 0x000000);
+                r.text("Abspielen", 21.0, rc.x + 50.0, cy + 8.0, 0x000000, 0, rc.w - 58.0);
+                continue;
+            }
+            Btn::LibSearch => {
+                r.fill_rrect(rc.x, rc.y, rc.w, rc.h, rc.h / 2.0, BG_BTN);
+                let (gx, gy) = (rc.x + 30.0, cy - 3.0);
+                r.ring(gx, gy, 8.0, 3.0, 0xffffff);
+                r.thick_line((gx + 6.0, gy + 6.0), (gx + 13.0, gy + 13.0), 3.5, 0xffffff);
+                r.text("Suche", 21.0, rc.x + 54.0, cy + 8.0, 0xffffff, 0, rc.w - 60.0);
+                continue;
+            }
+            _ => {}
+        }
         let bg = match b {
-            Btn::Ok => BG_ACCENT,
+            // Hauptaktion einer Seite blau, Entfernen rot, sonst grau
+            Btn::Ok | Btn::SyncStart | Btn::UpdateStation | Btn::PhonePair => BG_ACCENT,
+            Btn::PhoneRemove => 0x3a1d1b,
             Btn::Reboot if m.confirm_reboot => BG_WARN,
             Btn::Shift if m.shift => 0x4a4a4a,
             Btn::Net(i) if m.nets.as_ref().and_then(|n| n.get(i)).is_some_and(|n| n.ssid == info.ssid) => 0x1d3557,
             _ => BG_BTN,
         };
-        r.fill_rrect(rc.x, rc.y, rc.w, rc.h, 12.0_f32.min(rc.h / 3.0), bg);
+        // Kopfzeile: Pillen wie Zurück/Suche; sonst überall derselbe Radius
+        let radius = if rc.y < TOP - 10.0 { rc.h / 2.0 } else if matches!(b, Btn::Key(_) | Btn::Shift | Btn::Symbols | Btn::Backspace | Btn::Space) { 10.0 } else { 16.0 };
+        r.fill_rrect(rc.x, rc.y, rc.w, rc.h, radius, bg);
         let size = if matches!(b, Btn::Key(_)) { 26.0 } else { 22.0 };
         let base = rc.y + rc.h / 2.0 + size * 0.36;
         match b {
@@ -1143,6 +1381,76 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neue_knoepfe() {
+        let now = Instant::now();
+        // Playlist-Zeile: links öffnen, rechts direkt abspielen; Lieblingssongs (ohne URI) ohne Play-Knopf
+        let mut m = Menu::library(now);
+        m.lib.apply(&serde_json::json!({"kind": "playlists", "items": [
+            {"name": "Lieblingssongs", "sub": "", "uri": "", "id": "liked", "kind": "playlist"},
+            {"name": "Chill", "sub": "", "uri": "spotify:playlist:1", "id": "1", "kind": "playlist"}], "error": ""}));
+        let ids: Vec<Btn> = buttons(&m, 800, 480).into_iter().map(|(_, b)| b).collect();
+        assert!(!ids.contains(&Btn::RowPlay(0)) && ids.contains(&Btn::RowPlay(1)));
+        assert_eq!(press(&mut m, Btn::RowPlay(1)), Action::LibPlay("spotify:playlist:1".into()));
+        assert_eq!(m.lib.view, LibView::Playlists, "Play öffnet die Playlist nicht");
+        // Board-Licht umschalten (global: am Ende zurückstellen)
+        let mut main = Menu::new(now);
+        let before = leds_off();
+        assert_eq!(press(&mut main, Btn::BoardLight), Action::SaveLed);
+        assert_eq!(leds_off(), !before);
+        press(&mut main, Btn::BoardLight);
+        assert_eq!(leds_off(), before);
+        // Zurück-Wischen trifft den Zurück-Knopf bzw. auf der Übersicht Schließen
+        let p = back_point(&m, 800, 480).unwrap();
+        assert_eq!(m.tap(800, 480, p.x, p.y, "", now), Action::Close);
+        let p = back_point(&main, 800, 480).unwrap();
+        assert_eq!(main.tap(800, 480, p.x, p.y, "", now), Action::Close);
+        main.page = Page::Sync;
+        let p = back_point(&main, 800, 480).unwrap();
+        main.tap(800, 480, p.x, p.y, "", now);
+        assert_eq!(main.page, Page::Main);
+    }
+
+    /// Vorschaubilder aller Menü-Seiten nach $PI_PREVIEW_DIR (sonst nur: zeichnet ohne Absturz)
+    #[test]
+    fn menu_vorschau() {
+        let now = Instant::now();
+        let thumbs = Thumbs::new();
+        let lines: Vec<(String, String)> = [("Station", "0.6.27"), ("Raum", "Zimmer"), ("WLAN", "FRITZ!Box 7590"), ("IP", "192.168.178.40"), ("Board", "0.6.3 · verbunden"), ("Server", "verbunden")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let info = Info { thumbs: &thumbs, lines: &lines, job: &[], ssid: "FRITZ!Box 7590" };
+        let item = |n: &str, s: &str, kind: &str, id: &str| LibItem { name: n.into(), sub: s.into(), uri: format!("spotify:{kind}:{id}"), id: id.into(), kind: kind.into(), cover: String::new() };
+        let mut pages: Vec<(&str, Menu)> = vec![("main", Menu::new(now))];
+        let mut wifi = Menu::new(now);
+        wifi.page = Page::Wifi;
+        wifi.nets = Some(vec![Net { ssid: "FRITZ!Box 7590".into(), signal: 82, secure: true }, Net { ssid: "Simons iPhone".into(), signal: 54, secure: true }]);
+        pages.push(("wifi", wifi));
+        let mut lib = Menu::library(now);
+        lib.lib.loading = false;
+        lib.lib.set_items((0..6).map(|i| item(&format!("Playlist {i}"), "32 Lieder", "playlist", &i.to_string())).collect());
+        pages.push(("playlists", lib.clone()));
+        lib.lib.view = LibView::Tracks(item("Chill", "", "playlist", "1"));
+        lib.lib.set_items((0..6).map(|i| item(&format!("Lied {i}"), "Band", "track", &i.to_string())).collect());
+        pages.push(("tracks", lib));
+        pages.push(("task", Menu::task(now)));
+        let mut sync = Menu::new(now);
+        sync.page = Page::Sync;
+        pages.push(("sync", sync));
+        let mut upd = Menu::new(now);
+        upd.page = Page::Update;
+        pages.push(("update", upd));
+        let mut r = Renderer::new(800, 480);
+        for (name, m) in &pages {
+            r.key.clear();
+            assert!(draw(&mut r, m, &info));
+            if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                crate::screen::tests::dump(&r, &format!("{dir}/menu-{name}.ppm"));
+            }
+        }
+    }
 
     fn center(m: &Menu, b: Btn) -> (f32, f32) {
         let (r, _) = buttons(m, 800, 480).into_iter().find(|(_, x)| *x == b).expect("Knopf fehlt");
@@ -1374,10 +1682,17 @@ mod tests {
         }
         press(&mut m, Btn::Back);
         assert_eq!(m.page, Page::Main);
-        // neun Knöpfe passen untereinander aufs Display
+        // zehn Kacheln und Schließen passen aufs Display, über den Infos unten und ohne Überlappung
         let main = buttons(&m, 800, 480);
-        assert_eq!(main.len(), 10);
-        assert!(main.iter().all(|(r, _)| r.y + r.h <= 480.0));
+        assert_eq!(main.len(), 11);
+        let corner = main.iter().find(|(r, _)| r.contains(40.0, 440.0) || r.contains(100.0, 400.0)).map(|(_, b)| *b);
+        assert!(!matches!(corner, Some(Btn::BoardLight | Btn::Frame | Btn::Flip | Btn::Reboot)), "kein Schalter in der Menü-Ecke");
+        assert!(main.iter().all(|(r, _)| r.y + r.h <= 480.0 - FOOTER && r.x + r.w <= 800.0));
+        for (i, (a, _)) in main.iter().enumerate() {
+            for (b, _) in &main[i + 1..] {
+                assert!(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, "Knöpfe überlappen");
+            }
+        }
     }
 
     #[test]

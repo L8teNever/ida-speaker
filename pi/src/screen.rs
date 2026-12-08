@@ -190,6 +190,11 @@ pub enum TasksHit {
 const TASKS_TOP: f32 = 80.0;
 const TASK_ROW: f32 = 58.0;
 
+/// Lautstärke-Anzeige: Breite, Höhe und Abstand zum rechten Rand
+const VOL_W: f32 = 56.0;
+const VOL_H: f32 = 240.0;
+const VOL_RIGHT: f32 = 26.0;
+
 /// Knöpfe oben: „+ Neu“ links, „Sprechen“ rechts (vor der Lautstärke-Ecke)
 fn tasks_buttons(w: usize) -> [(f32, f32, f32, f32); 2] {
     [(30.0, 20.0, 130.0, 48.0), (w as f32 - 290.0, 20.0, 160.0, 48.0)]
@@ -516,6 +521,21 @@ impl Renderer {
                 let (qx, qy) = ((px as f32 + 0.5 - cx).abs() - (hw - r), (py as f32 + 0.5 - cy).abs() - (hh - r));
                 let sdf = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
                 self.blend(px, py, color, (0.5 - sdf).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Wie `fill_rrect`, aber nur unterhalb von `from_y` (weiche Kante auch dort)
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fill_rrect_below(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32, from_y: f32) {
+        let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let r = r.min(hw).min(hh);
+        for py in from_y.max(y).floor() as i32..(y + h).ceil() as i32 {
+            let cut = (py as f32 + 1.0 - from_y).clamp(0.0, 1.0);
+            for px in x.floor() as i32..(x + w).ceil() as i32 {
+                let (qx, qy) = ((px as f32 + 0.5 - cx).abs() - (hw - r), (py as f32 + 0.5 - cy).abs() - (hh - r));
+                let sdf = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                self.blend(px, py, color, (0.5 - sdf).clamp(0.0, 1.0) * cut);
             }
         }
     }
@@ -927,7 +947,7 @@ impl Renderer {
     }
 
     /// Gerade Linie mit runden Enden
-    fn thick_line(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), thick: f32, color: u32) {
+    pub(crate) fn thick_line(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), thick: f32, color: u32) {
         let r = thick / 2.0;
         let (dx, dy) = (x1 - x0, y1 - y0);
         let len2 = (dx * dx + dy * dy).max(1e-3);
@@ -937,6 +957,18 @@ impl Renderer {
                 let t = ((qx * dx + qy * dy) / len2).clamp(0.0, 1.0);
                 let d = ((qx - t * dx).powi(2) + (qy - t * dy).powi(2)).sqrt();
                 self.blend(px, py, color, (r + 0.5 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Kreis-Umriss mit weicher Kante
+    pub(crate) fn ring(&mut self, cx: f32, cy: f32, r: f32, thick: f32, color: u32) {
+        let ext = r + thick;
+        for py in (cy - ext).floor() as i32..(cy + ext).ceil() as i32 {
+            for px in (cx - ext).floor() as i32..(cx + ext).ceil() as i32 {
+                let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                let d = ((dx * dx + dy * dy).sqrt() - r).abs();
+                self.blend(px, py, color, (thick / 2.0 + 0.5 - d).clamp(0.0, 1.0));
             }
         }
     }
@@ -1225,31 +1257,37 @@ impl Renderer {
             return;
         }
         let v = value.clamp(0.0, 100.0);
-        let (pw, ph) = (380.0, 60.0);
+        // senkrechte Pille am rechten Rand, neben den Ecken für lauter (oben) und leiser (unten); gleitet von rechts herein
+        let (pw, ph) = (VOL_W, VOL_H);
         let ease = 1.0 - (1.0 - a) * (1.0 - a);
-        let (x, y) = ((self.w as f32 - pw) / 2.0, 20.0 - 16.0 * (1.0 - ease));
-        // Hintergrund leicht durchscheinend, Rand einen Hauch heller (hebt sich auch über Schwarz ab)
+        let x = self.w as f32 - VOL_RIGHT - pw + (VOL_RIGHT + pw) * (1.0 - ease) * 0.5;
+        let y = (self.h as f32 - ph) / 2.0 + 14.0;
         self.fade = a * 0.94;
-        self.fill_rrect(x - 1.0, y - 1.0, pw + 2.0, ph + 2.0, ph / 2.0 + 1.0, 0x3a3a3c);
-        self.fill_rrect(x, y, pw, ph, ph / 2.0, 0x1c1c1e);
+        self.fill_rrect(x - 1.5, y - 1.5, pw + 3.0, ph + 3.0, pw / 2.0 + 1.5, 0x48484a);
+        self.fill_rrect(x, y, pw, ph, pw / 2.0, 0x1c1c1e);
         self.fade = a;
-        // Lautsprecher: Kästchen und Trichter, dazu bis zu zwei Wellen je nach Lautstärke
-        let (ix, cy) = (x + 26.0, y + ph / 2.0);
-        let icon = if v < 0.5 { 0x8a8a8a } else { 0xffffff };
-        self.fill_rrect(ix, cy - 7.0, 9.0, 14.0, 2.0, icon);
-        self.fill_tri([(ix + 6.0, cy - 7.0), (ix + 19.0, cy - 15.0), (ix + 19.0, cy + 15.0)], icon);
-        self.fill_tri([(ix + 6.0, cy - 7.0), (ix + 19.0, cy + 15.0), (ix + 6.0, cy + 7.0)], icon);
-        let waves = if v < 0.5 { 0 } else if v < 50.0 { 1 } else { 2 };
-        for i in 0..waves {
-            self.ring_arc(ix + 19.0, cy, 8.0 + 8.0 * i as f32, 2.6, icon);
+        // Füllung von unten, genau in der Form der Pille (oben gerade abgeschnitten)
+        let fill = ph * v / 100.0;
+        if fill > 0.0 {
+            self.fill_rrect_below(x, y, pw, ph, pw / 2.0, 0xffffff, y + ph - fill);
         }
-        // Balken
-        let (bx, bw, bh) = (x + 74.0, pw - 74.0 - 76.0, 8.0);
-        self.fill_rrect(bx, cy - bh / 2.0, bw, bh, bh / 2.0, 0x3a3a3c);
-        if v > 0.0 {
-            self.fill_rrect(bx, cy - bh / 2.0, (bw * v / 100.0).max(bh), bh, bh / 2.0, 0xffffff);
+        // Lautsprecher unten in der Pille: dunkel auf der weißen Füllung, sonst hell
+        let (ix, cy) = (x + pw / 2.0 - 10.0, y + ph - 30.0);
+        let icon = if fill > 44.0 { 0x1c1c1e } else if v < 0.5 { 0x8a8a8a } else { 0xffffff };
+        self.fill_rrect(ix - 2.0, cy - 5.0, 7.0, 10.0, 1.5, icon);
+        self.fill_tri([(ix + 3.0, cy - 5.0), (ix + 12.0, cy - 11.0), (ix + 12.0, cy + 11.0)], icon);
+        self.fill_tri([(ix + 3.0, cy - 5.0), (ix + 12.0, cy + 11.0), (ix + 3.0, cy + 5.0)], icon);
+        if v < 0.5 {
+            self.thick_line((ix + 15.0, cy - 5.0), (ix + 23.0, cy + 5.0), 2.2, icon);
+            self.thick_line((ix + 15.0, cy + 5.0), (ix + 23.0, cy - 5.0), 2.2, icon);
+        } else {
+            self.ring_arc(ix + 12.0, cy, 6.0, 2.2, icon);
+            if v >= 50.0 {
+                self.ring_arc(ix + 12.0, cy, 11.0, 2.2, icon);
+            }
         }
-        self.text(&format!("{}", v.round() as u32), 24.0, x + pw - 26.0, cy + 9.0, 0xffffff, 2, 60.0);
+        // Zahl über der Pille
+        self.text(&format!("{}", v.round() as u32), 24.0, x + pw / 2.0, y - 14.0, 0xffffff, 1, 80.0);
         self.fade = 1.0;
     }
 
@@ -1618,7 +1656,7 @@ pub fn local_hhmm() -> (String, u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1845,7 +1883,7 @@ mod tests {
         let mut clock = Renderer::new(w, h);
         clock.set_clock("14:07", "", 255);
         let mut out = Renderer::new(w, h);
-        for (name, v, a) in [("70", 70.0, 1.0), ("halb", 40.0, 0.5), ("0", 0.0, 1.0), ("100", 100.0, 1.0)] {
+        for (name, v, a) in [("70", 70.0, 1.0), ("halb", 40.0, 0.5), ("0", 0.0, 1.0), ("5", 5.0, 1.0), ("20", 20.0, 1.0), ("100", 100.0, 1.0)] {
             out.compose(&[&clock], 0.0);
             out.glow(Mode::Idle, 0, 100, None);
             out.volume_hud(v, a);
@@ -1853,11 +1891,17 @@ mod tests {
                 dump(&out, &format!("{dir}/laut-{name}.ppm"));
             }
         }
-        // ganz eingeblendet: Pille oben in der Mitte ist dunkelgrau, Balken bei 100 % ganz weiß
-        let mid = |x: usize, y: usize| out.buf[y * w + x];
-        assert_eq!(mid(400, 50) & 0xff, 0xff, "Balken voll");
-        assert!((mid(230, 30) & 0xff) < 0x40, "Hintergrund der Pille dunkel");
-        assert_eq!(mid(400, 300), clock.buf[300 * w + 400], "Rest des Bildes unberührt");
+        // ganz eingeblendet bei 100 %: Pille rechts, oben weiß gefüllt; links davon und oben die Seite unberührt
+        let px = |o: &Renderer, x: usize, y: usize| o.buf[y * w + x];
+        let (cx, top) = (w - VOL_RIGHT as usize - VOL_W as usize / 2, (h - VOL_H as usize) / 2 + 14);
+        assert_eq!(px(&out, cx, top + 40) & 0xff, 0xff, "Balken voll");
+        assert_eq!(px(&out, 400, 300), clock.buf[300 * w + 400], "Mitte unberührt");
+        assert_eq!(px(&out, 400, 30), clock.buf[30 * w + 400], "oben frei (Knöpfe der Seiten)");
+        out.compose(&[&clock], 0.0);
+        out.glow(Mode::Idle, 0, 100, None);
+        out.volume_hud(20.0, 1.0);
+        assert!((px(&out, cx, top + 40) & 0xff) < 0x40, "leiser: oben dunkel");
+        assert_eq!(px(&out, cx, top + VOL_H as usize - 8) & 0xff, 0xff, "unten gefüllt");
         assert_eq!(out.fade, 1.0);
         let before = out.buf.clone();
         out.volume_hud(50.0, 0.0);
@@ -1909,7 +1953,7 @@ mod tests {
         assert_eq!(Greet::Bye.backlight(1.0, 80), 1);
     }
 
-    fn dump(r: &Renderer, path: &str) {
+    pub(crate) fn dump(r: &Renderer, path: &str) {
         let mut out = format!("P6\n{} {}\n255\n", r.w, r.h).into_bytes();
         for &p in &r.buf {
             out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);

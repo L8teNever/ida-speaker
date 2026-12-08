@@ -239,9 +239,13 @@ uint32_t board_buttons(void)
 }
 
 static int s_led_pct = 100; // Nachtmodus: Helligkeit in Prozent, vom Server
+static volatile bool s_led_off; // Station: Ring ganz aus, der Rand des Displays zeigt den Zustand (vom Pi)
 
 static uint8_t dim(uint8_t v)
 {
+    if (s_led_off) {
+        return 0;
+    }
     uint8_t d = (uint8_t)(v * s_led_pct / 100);
     return (v > 0 && d == 0) ? 1 : d; // gedimmt, aber nicht ganz aus
 }
@@ -249,6 +253,11 @@ static uint8_t dim(uint8_t v)
 void board_led_dim(int percent)
 {
     s_led_pct = percent < 1 ? 1 : (percent > 100 ? 100 : percent);
+}
+
+void board_led_off(bool off)
+{
+    s_led_off = off;
 }
 
 int board_led_level(void)
