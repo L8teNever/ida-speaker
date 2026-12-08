@@ -44,7 +44,7 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 
 ## Stand pi-station 0.6.17 (2026-12-07): Antwort-Karten
 
-- Seitenreihenfolge (`pi/src/pages.rs`): Songtext · Spotify · **Uhr** · Timer · Wetter · Kalender. Die Smart-Home-Favoriten
+- Seitenreihenfolge (`pi/src/pages.rs`): Songtext · Spotify · **Uhr** · Timer · Wetter · Kalender · Aufgaben. Die Smart-Home-Favoriten
   kommen mit Wischen von unten nach oben über die Seite; zu mit Wischen nach unten oder nach 2 Minuten ohne Antippen.
 - Einstellungen → „Handy in der Nähe“ (`pi/src/phone.rs`): „Handy koppeln“ macht die Station 2 Minuten als
   „IDA Station“ sichtbar, das Handy koppelt in seinen Bluetooth-Einstellungen, der Pi nimmt ohne Code an. Gekoppelt
@@ -59,6 +59,13 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
 - Begrüßung und Abschied (ab 0.6.25): Geht das Display an, zeigt es kurz „Hallo“ mit sich öffnenden Augen und sanft
   hochfahrender Beleuchtung (`screen::Greet::Hello`, 1,4 s; Antippen, Klingeln oder Gespräch blenden sofort aus). Geht
   es aus, zeigt es „Auf Wiedersehen“ mit sich schließenden Augen und dimmt sanft auf 0 (`screen::Greet::Bye`, 1,5 s).
+- Aufgaben (ab 0.6.26, `pi/src/tasks.rs`, `Renderer::set_tasks`): rechts neben dem Kalender, was heute in IDA Tasks dran
+  ist (Ansicht `heute`). Antippen hakt ab; die Aufgabe bleibt 12 s ausgegraut stehen, nochmal tippen holt sie zurück.
+  „Neu“ öffnet die Tastatur, „Sprechen“ startet ein Gespräch mit IDA wie das Wake-Word (`{"type":"wake"}`). Passen nicht
+  alle hin, öffnet „… und N weitere“ die ganze Liste. Neu gefragt wird alle 30 s, solange die Seite zu sehen ist, und
+  direkt nach jedem Gespräch. Station → Server: `tasks { action: list | add (q = Titel) | done | undo (id) }`, Antwort
+  immer `tasks { tasks: [{id, title, priority, due, overdue, done}], error }`. Der Server fragt IDA Tasks selbst
+  (`TASKS_URL`, `TASKS_TOKEN` = `TASKS_IDA_TOKEN`, im Netz von IDA `http://tasks:8000`); Löschen geht von der Station nicht.
 - Einstellungen → „Display drehen“ dreht Bild (`Fb::flip`) und Touch (`Gesture::rotated`) um 180°, gemerkt in
   `/var/lib/ida/flip`.
 - Solange man mit IDA redet, liegt eine Karte über den Seiten (`pi/src/card.rs`, `Renderer::set_card`): erst das Verstandene

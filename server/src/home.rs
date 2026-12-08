@@ -1,5 +1,6 @@
-//! Kalender und Smart Home für den Bildschirm der IDA Station. Der Server fragt beide Dienste selbst:
-//! den IDA-Kalender (`KALENDER_URL`, `KALENDER_TOKEN`) und Home Assistant (`HA_URL`, `HA_TOKEN`).
+//! Kalender, Aufgaben und Smart Home für den Bildschirm der IDA Station. Der Server fragt die Dienste selbst:
+//! den IDA-Kalender (`KALENDER_URL`, `KALENDER_TOKEN`), IDA Tasks (`TASKS_URL`, `TASKS_TOKEN`) und Home Assistant
+//! (`HA_URL`, `HA_TOKEN`).
 //! Die Station bekommt nur die Listen und darf nur wenige, feste Dinge schalten – Dienstnamen kommen nie von ihr.
 
 use serde_json::{Value, json};
@@ -9,6 +10,8 @@ use std::time::Duration;
 const DOMAINS: [&str; 5] = ["light", "switch", "fan", "input_boolean", "cover"];
 const MAX_DEVICES: usize = 150;
 const MAX_EVENTS: usize = 200;
+const MAX_TASKS: usize = 60;
+const MAX_TITLE: usize = 200;
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name)
@@ -73,6 +76,90 @@ fn events(body: &Value) -> Vec<Value> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Aufgaben-ID aus IDA Tasks (kurz, nur Buchstaben, Ziffern, `-`, `_`) – sie landet im Pfad
+fn task_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 24
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Befehl der Station in (Methode, Pfad, Daten) für IDA Tasks übersetzen. `None` = nicht erlaubt.
+fn task_request(action: &str, id: &str, title: &str) -> Option<(reqwest::Method, String, Value)> {
+    use reqwest::Method;
+    match action {
+        "add" => {
+            let t: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let t: String = t.chars().take(MAX_TITLE).collect();
+            (!t.is_empty()).then(|| (Method::POST, "/api/v1/tasks".into(), json!({"title": t})))
+        }
+        "done" | "undo" if task_id_ok(id) => Some((
+            Method::PATCH,
+            format!("/api/v1/tasks/{id}"),
+            json!({"done": action == "done"}),
+        )),
+        _ => None,
+    }
+}
+
+fn tasks_list(body: &Value) -> Vec<Value> {
+    body["tasks"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .take(MAX_TASKS)
+                .map(|t| {
+                    json!({"id": t["id"], "title": t["title"], "priority": t["priority"],
+                           "due": t["due"], "overdue": t["overdue"], "done": t["done"]})
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Antwort auf `tasks`: erst ändern (`add` mit Titel, `done`/`undo` mit ID), dann immer die Liste von heute.
+pub async fn tasks(action: &str, id: &str, title: &str) -> Value {
+    let fail = |e: String| json!({"type": "tasks", "tasks": [], "error": e});
+    let (Some(url), Some(token)) = (env("TASKS_URL"), env("TASKS_TOKEN")) else {
+        return fail("Aufgaben sind am Server nicht eingerichtet".into());
+    };
+    let url = url.trim_end_matches('/');
+    let c = client();
+    if action != "list" {
+        let Some((method, path, data)) = task_request(action, id, title) else {
+            return fail("das darf die Station nicht".into());
+        };
+        let res = c
+            .request(method, format!("{url}{path}"))
+            .bearer_auth(&token)
+            .header("x-tasks-by", "user")
+            .json(&data)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status());
+        if let Err(e) = res {
+            return fail(format!("Aufgaben: {}", e.without_url()));
+        }
+    }
+    let res = c
+        .get(format!("{url}/api/v1/tasks"))
+        .query(&[("view", "heute"), ("limit", "100")])
+        .bearer_auth(&token)
+        .header("x-tasks-by", "user")
+        .send()
+        .await
+        .and_then(|r| r.error_for_status());
+    let body: Value = match res {
+        Ok(r) => match r.json().await {
+            Ok(v) => v,
+            Err(e) => return fail(format!("Aufgaben: {e}")),
+        },
+        Err(e) => return fail(format!("Aufgaben: {}", e.without_url())),
+    };
+    json!({"type": "tasks", "tasks": tasks_list(&body), "error": ""})
 }
 
 fn domain_of(id: &str) -> Option<&str> {
@@ -263,6 +350,42 @@ fn forecast(v: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aufgaben_nur_erlaubtes() {
+        let (m, p, d) = task_request("add", "", "  Milch   kaufen ").unwrap();
+        assert_eq!(
+            (m, p.as_str(), d["title"].as_str()),
+            (reqwest::Method::POST, "/api/v1/tasks", Some("Milch kaufen"))
+        );
+        assert!(task_request("add", "", "   ").is_none());
+        assert_eq!(
+            task_request("add", "", &"x".repeat(500)).unwrap().2["title"]
+                .as_str()
+                .unwrap()
+                .len(),
+            MAX_TITLE
+        );
+        let (m, p, d) = task_request("done", "a1B2_c-3", "").unwrap();
+        assert_eq!(
+            (m, p.as_str(), d["done"].as_bool()),
+            (reqwest::Method::PATCH, "/api/v1/tasks/a1B2_c-3", Some(true))
+        );
+        assert_eq!(task_request("undo", "abc", "").unwrap().2["done"], false);
+        assert!(task_request("done", "../x", "").is_none());
+        assert!(task_request("done", "", "").is_none());
+        assert!(
+            task_request("delete", "abc", "").is_none(),
+            "Löschen nie von der Station"
+        );
+        let l = tasks_list(
+            &json!({"tasks": [{"id": "a", "title": "T", "priority": 3, "note": "geheim"}]}),
+        );
+        assert_eq!(
+            (l[0]["title"].as_str(), l[0]["note"].is_null()),
+            (Some("T"), true)
+        );
+    }
 
     #[test]
     fn nur_erlaubtes_schalten() {

@@ -299,19 +299,23 @@ fn on_text(hub: &Arc<Hub>, room: &Arc<Room>, text: &str) {
                 room.send_json(crate::photos::station(&data, &m.action, &m.id));
             });
         }
-        // Für die Station: calendar (from, to), home (list, toggle, position) und weather
-        "calendar" | "home" | "weather" => {
+        // Für die Station: calendar (from, to), home (list, toggle, position), tasks (list, add q, done/undo id) und weather
+        "calendar" | "home" | "weather" | "tasks" => {
             if !room.has_screen.load(Ordering::Relaxed) {
                 return;
             }
             if m.kind == "home" && m.action != "list" {
                 room.log(format!("Display: {} {}", m.action, m.id));
             }
+            if m.kind == "tasks" && m.action != "list" {
+                room.log(format!("Display: Aufgabe {}", m.action));
+            }
             let room = room.clone();
             tokio::spawn(async move {
                 let reply = match m.kind.as_str() {
                     "calendar" => crate::home::calendar(&m.from, &m.to).await,
                     "weather" => crate::home::weather().await,
+                    "tasks" => crate::home::tasks(&m.action, &m.id, &m.q).await,
                     _ => crate::home::home(&m.action, &m.id, m.value).await,
                 };
                 room.send_json(reply);

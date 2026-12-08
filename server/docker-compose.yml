@@ -24,6 +24,9 @@ services:
       # Der Kalender liegt im Netz von IDA: dann den Dienst zusätzlich an dieses Netz hängen.
       - KALENDER_URL=${KALENDER_URL:-}
       - KALENDER_TOKEN=${KALENDER_TOKEN:-}
+      # Aufgaben-Seite: IDA Tasks (im Netz von IDA z. B. http://tasks:8000), Token = TASKS_IDA_TOKEN von IDA
+      - TASKS_URL=${TASKS_URL:-}
+      - TASKS_TOKEN=${TASKS_TOKEN:-}
       - HA_URL=${HA_URL:-}
       - HA_TOKEN=${HA_TOKEN:-}
 

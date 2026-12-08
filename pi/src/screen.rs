@@ -170,6 +170,56 @@ pub fn home_hit(w: usize, h: usize, x: f32, y: f32, n: usize) -> Option<HomeHit>
     (0..n.min(TILES)).find(|&i| on(tile_rect(w, h, i))).map(HomeHit::Tile)
 }
 
+/// Aufgaben-Seite: Zeilen (Titel, Frist/Priorität, abgehakt), Anzahl offener, Meldung
+pub struct TasksView<'a> {
+    pub rows: &'a [(String, String, bool)],
+    pub open: usize,
+    pub status: &'a str,
+}
+
+/// Was auf der Aufgaben-Seite angetippt wurde
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TasksHit {
+    Add,
+    Talk,
+    Row(usize),
+    /// „… weitere“: ganze Liste
+    More,
+}
+
+const TASKS_TOP: f32 = 80.0;
+const TASK_ROW: f32 = 58.0;
+
+/// Knöpfe oben: „+ Neu“ links, „Sprechen“ rechts (vor der Lautstärke-Ecke)
+fn tasks_buttons(w: usize) -> [(f32, f32, f32, f32); 2] {
+    [(30.0, 20.0, 130.0, 48.0), (w as f32 - 290.0, 20.0, 160.0, 48.0)]
+}
+
+/// So viele Zeilen passen (über der Menü-Ecke und den Punkten)
+pub fn task_rows(h: usize) -> usize {
+    (((h as f32 - TASKS_TOP - 50.0) / TASK_ROW).floor() as usize).max(1)
+}
+
+pub fn tasks_hit(w: usize, h: usize, x: f32, y: f32, n: usize) -> Option<TasksHit> {
+    let on = |(bx, by, bw, bh): (f32, f32, f32, f32)| x >= bx - 8.0 && x < bx + bw + 8.0 && y >= by - 10.0 && y < by + bh + 6.0;
+    let [add, talk] = tasks_buttons(w);
+    if on(add) {
+        return Some(TasksHit::Add);
+    }
+    if on(talk) {
+        return Some(TasksHit::Talk);
+    }
+    if y < TASKS_TOP || x < 30.0 || x > w as f32 - 30.0 {
+        return None;
+    }
+    let i = ((y - TASKS_TOP) / TASK_ROW) as usize;
+    let max = task_rows(h);
+    if i >= n.min(max) {
+        return None;
+    }
+    Some(if n > max && i == max - 1 { TasksHit::More } else { TasksHit::Row(i) })
+}
+
 /// Wetter-Seite
 pub struct WeatherView<'a> {
     pub now: Option<&'a Now>,
@@ -872,6 +922,94 @@ impl Renderer {
         }
         if !v.status.is_empty() {
             self.text(v.status, 18.0, w / 2.0, self.h as f32 - 62.0, 0xffd166, 1, w - 260.0);
+        }
+        true
+    }
+
+    /// Gerade Linie mit runden Enden
+    fn thick_line(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), thick: f32, color: u32) {
+        let r = thick / 2.0;
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len2 = (dx * dx + dy * dy).max(1e-3);
+        for py in (y0.min(y1) - r - 1.0).floor() as i32..(y0.max(y1) + r + 1.0).ceil() as i32 {
+            for px in (x0.min(x1) - r - 1.0).floor() as i32..(x0.max(x1) + r + 1.0).ceil() as i32 {
+                let (qx, qy) = (px as f32 + 0.5 - x0, py as f32 + 0.5 - y0);
+                let t = ((qx * dx + qy * dy) / len2).clamp(0.0, 1.0);
+                let d = ((qx - t * dx).powi(2) + (qy - t * dy).powi(2)).sqrt();
+                self.blend(px, py, color, (r + 0.5 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Kästchen zum Abhaken (rund), abgehakt mit Häkchen – aus Formen, die Schrift hat kein ✓
+    fn check_box(&mut self, cx: f32, cy: f32, done: bool, bg: u32) {
+        if done {
+            self.fill_circle(cx, cy, 15.0, 0x2a9d8f);
+            self.thick_line((cx - 7.0, cy + 0.5), (cx - 2.0, cy + 6.0), 3.5, 0xffffff);
+            self.thick_line((cx - 2.0, cy + 6.0), (cx + 7.5, cy - 5.5), 3.5, 0xffffff);
+        } else {
+            self.fill_circle(cx, cy, 15.0, 0x8a8a8a);
+            self.fill_circle(cx, cy, 12.5, bg);
+        }
+    }
+
+    /// Aufgaben-Seite: oben „+ Neu“, Anzahl und „Sprechen“, darunter die Aufgaben zum Abhaken
+    pub fn set_tasks(&mut self, v: &TasksView) -> bool {
+        let key = format!("tasks|{:?}|{}|{}", v.rows, v.open, v.status);
+        if self.key == key {
+            return false;
+        }
+        self.key = key;
+        self.clear_page();
+        let w = self.w as f32;
+        let [add, talk] = tasks_buttons(self.w);
+        self.fill_rrect(add.0, add.1, add.2, add.3, 14.0, 0x1d3557);
+        self.thick_line((add.0 + 26.0, add.1 + 24.0), (add.0 + 42.0, add.1 + 24.0), 3.0, 0xffffff);
+        self.thick_line((add.0 + 34.0, add.1 + 16.0), (add.0 + 34.0, add.1 + 32.0), 3.0, 0xffffff);
+        self.text("Neu", 21.0, add.0 + 54.0, add.1 + add.3 / 2.0 + 8.0, 0xffffff, 0, add.2 - 60.0);
+        self.fill_rrect(talk.0, talk.1, talk.2, talk.3, 14.0, 0x262626);
+        // kleines Mikrofon aus Formen
+        let (mx, my) = (talk.0 + 28.0, talk.1 + 22.0);
+        self.fill_rrect(mx - 5.0, my - 11.0, 10.0, 17.0, 5.0, 0xff4d8d);
+        self.thick_line((mx, my + 10.0), (mx, my + 14.0), 2.5, 0xff4d8d);
+        self.thick_line((mx - 7.0, my + 1.0), (mx - 5.0, my + 7.0), 2.5, 0xff4d8d);
+        self.thick_line((mx + 7.0, my + 1.0), (mx + 5.0, my + 7.0), 2.5, 0xff4d8d);
+        self.text("Sprechen", 21.0, talk.0 + 48.0, talk.1 + talk.3 / 2.0 + 8.0, 0xffffff, 0, talk.2 - 56.0);
+        let mid = (add.0 + add.2 + talk.0) / 2.0;
+        let title = if v.open == 0 { "Aufgaben".to_string() } else { format!("Aufgaben · {}", v.open) };
+        self.text(&title, 26.0, mid, 52.0, 0xffffff, 1, talk.0 - add.0 - add.2 - 20.0);
+        let max = task_rows(self.h);
+        let n = v.rows.len();
+        for (i, (title, sub, done)) in v.rows.iter().take(max).enumerate() {
+            let y = TASKS_TOP + i as f32 * TASK_ROW;
+            let bg = 0x161616;
+            self.fill_rrect(30.0, y + 3.0, w - 60.0, TASK_ROW - 6.0, 12.0, bg);
+            if n > max && i == max - 1 {
+                let more = format!("… und {} weitere", n - max + 1);
+                self.text(&more, 21.0, w / 2.0, y + TASK_ROW / 2.0 + 7.0, 0x9a9a9a, 1, w - 120.0);
+                break;
+            }
+            self.check_box(62.0, y + TASK_ROW / 2.0, *done, bg);
+            let color = if *done { 0x6a6a6a } else { 0xffffff };
+            if sub.is_empty() {
+                self.text(title, 22.0, 92.0, y + TASK_ROW / 2.0 + 8.0, color, 0, w - 140.0);
+            } else {
+                self.text(title, 21.0, 92.0, y + TASK_ROW / 2.0 - 1.0, color, 0, w - 140.0);
+                let sc = if *done { 0x5a5a5a } else if sub.starts_with("überfällig") { 0xff6b6b } else { 0x9a9a9a };
+                self.text(sub, 16.0, 92.0, y + TASK_ROW / 2.0 + 19.0, sc, 0, w - 140.0);
+            }
+            if *done {
+                let tw = Self::text_width(&self.media_font, title, if sub.is_empty() { 22.0 } else { 21.0 }, false).min(w - 140.0);
+                let ly = if sub.is_empty() { y + TASK_ROW / 2.0 + 1.0 } else { y + TASK_ROW / 2.0 - 8.0 };
+                self.thick_line((92.0, ly), (92.0 + tw, ly), 2.0, 0x6a6a6a);
+            }
+        }
+        if n == 0 && v.status.is_empty() {
+            self.text("Alles erledigt", 28.0, w / 2.0, self.h as f32 / 2.0 - 6.0, 0xdddddd, 1, w - 80.0);
+            self.text("„Neu“ antippen oder einfach sagen, was ansteht", 19.0, w / 2.0, self.h as f32 / 2.0 + 30.0, 0x8a8a8a, 1, w - 80.0);
+        }
+        if !v.status.is_empty() {
+            self.text(v.status, 18.0, w / 2.0, self.h as f32 - 52.0, 0xffd166, 1, w - 260.0);
         }
         true
     }
@@ -1628,6 +1766,36 @@ mod tests {
         fb.flip = true;
         fb.blit(&[1, 2, 3, 4, 5, 6], 3, 2);
         assert_eq!(px(&fb), [6, 5, 4, 3, 2, 1], "180 Grad");
+    }
+
+    /// Aufgaben-Seite: leer, ein paar (eine abgehakt) und mehr als passen; Treffer der Knöpfe und Zeilen
+    #[test]
+    fn aufgaben_seite() {
+        let (w, h) = (800, 480);
+        let mut r = Renderer::new(w, h);
+        let row = |t: &str, s: &str, d: bool| (t.to_string(), s.to_string(), d);
+        let few = vec![
+            row("Bewerbung an cloud4you schicken", "bis 11.12. · wichtig", false),
+            row("Milch kaufen", "", true),
+            row("Themenblatt von Herrn Samarajiwa unterschreiben lassen, bevor die Frist abläuft", "überfällig", false),
+        ];
+        let many: Vec<_> = (0..10).map(|i| row(&format!("Aufgabe {i}"), "", false)).collect();
+        for (name, rows, status) in [("leer", vec![], ""), ("ein-paar", few, ""), ("viele", many, ""), ("fehler", vec![], "Aufgaben sind am Server nicht eingerichtet")] {
+            let open = rows.iter().filter(|x| !x.2).count();
+            assert!(r.set_tasks(&TasksView { rows: &rows, open, status }));
+            assert!(!r.set_tasks(&TasksView { rows: &rows, open, status }), "gleiches Bild: nicht neu zeichnen");
+            if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                dump(&r, &format!("{dir}/aufgaben-{name}.ppm"));
+            }
+        }
+        let max = task_rows(h);
+        assert_eq!(max, 6);
+        assert_eq!(tasks_hit(w, h, 60.0, 40.0, 3), Some(TasksHit::Add));
+        assert_eq!(tasks_hit(w, h, w as f32 - 220.0, 40.0, 3), Some(TasksHit::Talk));
+        assert_eq!(tasks_hit(w, h, 300.0, TASKS_TOP + 10.0, 3), Some(TasksHit::Row(0)));
+        assert_eq!(tasks_hit(w, h, 300.0, TASKS_TOP + 3.5 * TASK_ROW, 3), None, "unter der letzten Aufgabe");
+        assert_eq!(tasks_hit(w, h, 300.0, TASKS_TOP + (max as f32 - 0.5) * TASK_ROW, 10), Some(TasksHit::More));
+        assert!(tasks_hit(w, h, w as f32 - 50.0, 30.0, 3).is_none(), "Lautstärke-Ecke bleibt frei");
     }
 
     /// Die vollen Seiten so, wie sie am Display ankommen: nichts abgeschnitten, auch wenn der Rand leuchtet

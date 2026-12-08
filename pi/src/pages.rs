@@ -1,5 +1,5 @@
 //! Seiten am Display: die Uhr liegt in der Mitte, links davon Spotify und ganz außen der Songtext, rechts davon Timer
-//! (solange einer läuft), Wetter und Kalender. Unten in der Mitte ein Punkt pro Seite; zwischen den Seiten wischt man
+//! (solange einer läuft), Wetter, Kalender und Aufgaben. Unten in der Mitte ein Punkt pro Seite; zwischen den Seiten wischt man
 //! waagrecht, sie gleiten weich mit dem Finger und rasten ein. Die Smart-Home-Favoriten liegen nicht in der Reihe:
 //! sie kommen mit Wischen von unten nach oben über die Seite und gehen mit Wischen nach unten wieder weg.
 //! Kommt etwas Neues (Musik startet, Timer startet), springt das Display von selbst dorthin. Der Timer gibt nach
@@ -17,6 +17,8 @@ pub enum PageId {
     Media,
     Lyrics,
     Calendar,
+    /// Aufgaben von heute (IDA Tasks)
+    Tasks,
     /// Favoriten (Smart Home): nicht in der Reihe, liegen über der aktuellen Seite
     Home,
 }
@@ -33,6 +35,7 @@ impl PageId {
             "media" | "spotify" | "musik" => Some(PageId::Media),
             "lyrics" | "songtext" | "text" => Some(PageId::Lyrics),
             "calendar" | "kalender" => Some(PageId::Calendar),
+            "tasks" | "aufgaben" | "todo" => Some(PageId::Tasks),
             // die Seite „Uhr mit Wetter“ gibt es nicht mehr, IDA kennt den Namen noch
             "weather" | "wetter" | "clockweather" | "uhrwetter" => Some(PageId::Weather),
             "home" | "smarthome" => Some(PageId::Home),
@@ -67,6 +70,7 @@ pub fn list(timer: bool, media: bool) -> Vec<PageId> {
     }
     v.push(PageId::Weather);
     v.push(PageId::Calendar);
+    v.push(PageId::Tasks);
     v
 }
 
@@ -317,9 +321,9 @@ mod tests {
     #[test]
     fn seitenliste() {
         use PageId::*;
-        assert_eq!(list(false, false), vec![Media, Clock, Weather, Calendar], "Spotify gibt es auch ohne Musik");
-        assert_eq!(list(true, true), vec![Lyrics, Media, Clock, Timer, Weather, Calendar]);
-        assert_eq!(list(false, true), vec![Lyrics, Media, Clock, Weather, Calendar]);
+        assert_eq!(list(false, false), vec![Media, Clock, Weather, Calendar, Tasks], "Spotify gibt es auch ohne Musik");
+        assert_eq!(list(true, true), vec![Lyrics, Media, Clock, Timer, Weather, Calendar, Tasks]);
+        assert_eq!(list(false, true), vec![Lyrics, Media, Clock, Weather, Calendar, Tasks]);
     }
 
     #[test]

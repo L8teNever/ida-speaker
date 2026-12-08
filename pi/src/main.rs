@@ -14,6 +14,7 @@ mod photos;
 mod screen;
 mod smart;
 mod sys;
+mod tasks;
 mod touch;
 mod usb;
 mod weather;
@@ -75,6 +76,8 @@ struct Inner {
     smart: smart::Smart,
     /// Wochenübersicht aus dem Kalender
     cal: cal::Cal,
+    /// Aufgaben von heute (IDA Tasks)
+    tasks: tasks::Tasks,
     /// Cover zum aktuellen Lied (wird nachgeladen)
     cover: Option<Arc<screen::Cover>>,
     /// Vorschaubilder für Playlists und Lieder in den Listen
@@ -319,6 +322,7 @@ fn on_station_msg(app: &App, v: &Value) {
             }
         }
         Some("calendar") => app.lock().unwrap().cal.apply(v, now),
+        Some("tasks") => app.lock().unwrap().tasks.apply(v, now),
         Some("weather") => app.lock().unwrap().weather.apply(v, now),
         Some("photos" | "photo") => app.lock().unwrap().photos.apply(v, now),
         Some("talk" | "card") => app.lock().unwrap().card.apply(v, now),
@@ -332,6 +336,9 @@ fn on_station_msg(app: &App, v: &Value) {
             let mut a = app.lock().unwrap();
             if let Some(page) = v["page"].as_str().filter(|p| !p.is_empty()) {
                 // Seite zeigen (und nachts das Display kurz wecken); „wieder normal“ gibt es hier nicht
+                if pages::PageId::from_name(page) == Some(pages::PageId::Tasks) {
+                    a.tasks.stale(); // eben per Sprache geändert: gleich neu holen
+                }
                 a.page_req = Some(page.to_string());
                 a.screen_off = false;
                 a.card.dismiss(); // sonst verdeckt die Antwort-Karte die Seite
@@ -494,6 +501,36 @@ fn on_tap(app: &App, tap: touch::Tap, w: usize, h: usize, was_on: bool, night: b
                     })
                     .collect();
                 a.menu = Some(menu::Menu::day(format!("{}, {}", cal::WEEKDAYS[i.min(6)], cal::short(day)), items, now));
+            }
+            None => {}
+        }
+        return menu::Action::None;
+    }
+    if a.pager.resting_on(pages::PageId::Tasks, now) {
+        let n = a.tasks.view(now).len();
+        match screen::tasks_hit(w, h, tap.x, tap.y, n) {
+            Some(screen::TasksHit::Add) => {
+                tracing::info!("Display: neue Aufgabe");
+                a.menu = Some(menu::Menu::task(now));
+            }
+            Some(screen::TasksHit::Talk) => {
+                tracing::info!("Display: Sprechen");
+                usb::send_up(&json!({"type": "wake"}));
+            }
+            Some(screen::TasksHit::Row(i)) => {
+                if let Some(q) = a.tasks.tap(i, now) {
+                    tracing::info!("Display: Aufgabe {}", q["action"].as_str().unwrap_or(""));
+                    usb::send_up(&q);
+                }
+            }
+            Some(screen::TasksHit::More) => {
+                let items = a
+                    .tasks
+                    .view(now)
+                    .into_iter()
+                    .map(|t| menu::LibItem { sub: t.sub(), name: t.title, uri: String::new(), id: String::new(), kind: "event".into(), cover: String::new() })
+                    .collect();
+                a.menu = Some(menu::Menu::day("Aufgaben".into(), items, now));
             }
             None => {}
         }
@@ -701,6 +738,17 @@ async fn menu_action(app: App, act: menu::Action) {
         menu::Action::None | menu::Action::Close => {}
         menu::Action::HomeToggle(id) => {
             usb::send_up(&json!({"type": "home", "action": "toggle", "id": id}));
+        }
+        menu::Action::TaskAdd(title) => {
+            let q = {
+                let mut a = app.lock().unwrap();
+                a.menu = None;
+                a.tasks.add(&title)
+            };
+            if let Some(q) = q {
+                tracing::info!("Display: Aufgabe anlegen");
+                usb::send_up(&q);
+            }
         }
         menu::Action::HomeSet { id, value } => {
             usb::send_up(&json!({"type": "home", "action": "position", "id": id, "value": value}));
@@ -969,7 +1017,13 @@ fn on_ring(app: &App, v: &Value) {
     let level = v["level"].as_u64().map(|l| l.clamp(1, 100) as u32);
     // Setup meldet das Board nur einmal (es wartet dann im Hotspot); alles andere alle 5 s
     let keep = if mode == "setup" { 3600 } else { 15 };
-    app.lock().unwrap().ring = Some(Shown { mode, timer, level, until: now + Duration::from_secs(keep) });
+    let mut a = app.lock().unwrap();
+    // nach einem Gespräch mit IDA die Aufgaben neu holen (vielleicht kam per Sprache eine dazu)
+    let talked = a.ring.as_ref().is_some_and(|r| matches!(r.mode.as_str(), "listening" | "speech" | "thinking" | "talking"));
+    if talked && mode == "idle" {
+        a.tasks.stale();
+    }
+    a.ring = Some(Shown { mode, timer, level, until: now + Duration::from_secs(keep) });
 }
 
 /// Was jetzt gezeigt wird: Test von Hand vor Board; ohne frische Meldung vom Board nur die Uhr.
@@ -999,6 +1053,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut page_lyrics = screen::Renderer::new(fb.w, fb.h);
         let mut page_week = screen::Renderer::new(fb.w, fb.h);
         let mut page_home = screen::Renderer::new(fb.w, fb.h);
+        let mut page_tasks = screen::Renderer::new(fb.w, fb.h);
         menu::FLIP.store(std::fs::read_to_string(FLIP_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
         menu::FRAME.store(std::fs::read_to_string(FRAME_FILE).is_ok_and(|t| t.trim() == "1"), std::sync::atomic::Ordering::Relaxed);
         if let Some(v) = std::fs::read_to_string(SYNC_FILE).ok().and_then(|t| t.trim().parse::<i32>().ok()) {
@@ -1261,6 +1316,22 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                 let status = if !view.error.is_empty() { view.error.as_str() } else if !view.loaded { "Lade Termine …" } else { "" };
                 dirty |= page_week.set_week(&screen::WeekView { title: &format!("{} – {}", cal::short(mon), cal::short(mon + 6)), rows: &rows, status });
             }
+            // Aufgaben: neu fragen, solange die Seite zu sehen ist
+            {
+                let (ask, view, status) = {
+                    let mut a = app.lock().unwrap();
+                    let ask = if a.pager.cur == pages::PageId::Tasks { a.tasks.request(now) } else { None };
+                    let view = a.tasks.view(now);
+                    let status = if !a.tasks.error.is_empty() { a.tasks.error.clone() } else if !a.tasks.loaded { "Lade Aufgaben …".into() } else { String::new() };
+                    (ask, view, status)
+                };
+                if let Some(q) = ask {
+                    usb::send_up(&q);
+                }
+                let open = view.iter().filter(|t| !t.done).count();
+                let rows: Vec<(String, String, bool)> = view.into_iter().map(|t| (t.title.clone(), t.sub(), t.done)).collect();
+                dirty |= page_tasks.set_tasks(&screen::TasksView { rows: &rows, open, status: &status });
+            }
             // Smart Home: Favoriten-Kacheln
             {
                 let smart = app.lock().unwrap().smart.clone();
@@ -1312,6 +1383,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                         pages::PageId::Media => &page_media,
                         pages::PageId::Lyrics => &page_lyrics,
                         pages::PageId::Calendar => &page_week,
+                        pages::PageId::Tasks => &page_tasks,
                         pages::PageId::Home => &page_home,
                         pages::PageId::Weather => &page_weather,
                     })

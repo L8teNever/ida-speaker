@@ -88,6 +88,8 @@ pub enum Purpose {
     Search,
     /// Geräteliste filtern
     Filter,
+    /// Neue Aufgabe (von der Aufgaben-Seite)
+    Task,
 }
 
 /// Eintrag in der Liste (Playlist, Lied)
@@ -257,6 +259,8 @@ pub enum Action {
     FavToggle(String),
     FavMove(usize, i32),
     FavDel(usize),
+    /// Neue Aufgabe anlegen (Titel); das Menü schließt sich
+    TaskAdd(String),
     Reboot,
 }
 
@@ -351,6 +355,14 @@ impl Menu {
         m
     }
 
+    /// Tastatur für eine neue Aufgabe (von der Aufgaben-Seite)
+    pub fn task(now: Instant) -> Menu {
+        let mut m = Menu::new(now);
+        m.keyboard(Purpose::Task, "");
+        m.shift = true; // erster Buchstabe groß
+        m
+    }
+
     /// Tagesansicht des Kalenders
     pub fn day(title: String, items: Vec<LibItem>, now: Instant) -> Menu {
         let mut m = Menu::library(now);
@@ -430,6 +442,9 @@ impl Menu {
                 if self.page == Page::Keyboard(Purpose::Filter) {
                     self.page = Page::Library;
                     return Action::None;
+                }
+                if self.page == Page::Keyboard(Purpose::Task) {
+                    return Action::Close;
                 }
                 if self.page == Page::Library {
                     if matches!(self.lib.view, LibView::Devices | LibView::Order) {
@@ -631,6 +646,13 @@ impl Menu {
                         let (all, err) = (self.lib.all.clone(), self.lib.error.clone());
                         let loaded = !self.lib.loading;
                         self.lib.set_devices(all, &err, loaded);
+                    }
+                    Page::Keyboard(Purpose::Task) => {
+                        let t = text.trim().to_string();
+                        if t.is_empty() {
+                            return Action::Close;
+                        }
+                        return Action::TaskAdd(t);
                     }
                     Page::Keyboard(Purpose::Room) => {
                         let room = text.trim().to_string();
@@ -850,6 +872,7 @@ fn label(m: &Menu, b: Btn) -> String {
         Btn::Ok => match m.page {
             Page::Keyboard(Purpose::WifiPass(_)) => "Verbinden".into(),
             Page::Keyboard(Purpose::Search | Purpose::Filter) => "Suchen".into(),
+            Page::Keyboard(Purpose::Task) => "Hinzufügen".into(),
             _ => "Speichern".into(),
         },
         Btn::UpdateStation => "Station aktualisieren".into(),
@@ -981,6 +1004,7 @@ pub fn draw(r: &mut Renderer, m: &Menu, info: &Info) -> bool {
         },
         Page::Keyboard(Purpose::Search) => "Suche in Spotify".into(),
         Page::Keyboard(Purpose::Filter) => "Gerät suchen".into(),
+        Page::Keyboard(Purpose::Task) => "Neue Aufgabe".into(),
         Page::Percent => m.pct.name.clone(),
     };
     let title_x = if m.page == Page::Main { M } else { M + 165.0 };
