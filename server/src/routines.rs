@@ -361,7 +361,8 @@ async fn confirm_gone(hub: &Arc<Hub>, room: &Arc<Room>, all: bool) -> bool {
             room.log("Routine: Handy ist wieder da, nichts passiert");
             return false;
         }
-        let wobbly = now_s().saturating_sub(room.link_changed.load(Ordering::Relaxed)) < LINK_QUIET_S;
+        let wobbly =
+            now_s().saturating_sub(room.link_changed.load(Ordering::Relaxed)) < LINK_QUIET_S;
         if !wobbly {
             return true;
         }
@@ -615,8 +616,16 @@ mod tests {
         x.clean(0);
         assert_eq!(x.when, "said");
         assert_eq!(x.phrases, vec!["gute Nacht".to_string()]);
-        let went = Change { present: false, any_before: true, any_after: false };
-        let came = Change { present: true, any_before: false, any_after: true };
+        let went = Change {
+            present: false,
+            any_before: true,
+            any_after: false,
+        };
+        let came = Change {
+            present: true,
+            any_before: false,
+            any_after: true,
+        };
         assert!(matching(&[x.clone()], "a", went, 12).is_empty());
         assert!(matching(&[x.clone()], "a", came, 12).is_empty());
         assert_eq!(voice_list(&[x.clone()], "a", 12).len(), 1);

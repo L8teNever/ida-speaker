@@ -94,7 +94,8 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
     let serial = room.attach(tx);
     room.has_screen.store(screen, Ordering::Relaxed);
-    room.link_changed.store(crate::room::now_s(), Ordering::Relaxed);
+    room.link_changed
+        .store(crate::room::now_s(), Ordering::Relaxed);
     room.log(format!("Board verbunden{}", version_note(&version)));
     room.info.lock().unwrap().firmware = version;
     let cfg = hub.settings(); // eine Kopie: das Schloss nicht mehrfach in einem Ausdruck nehmen
@@ -143,7 +144,8 @@ async fn handle(hub: Arc<Hub>, mut socket: WebSocket) {
     if !room.connected() {
         crate::routines::forget(&room);
     }
-    room.link_changed.store(crate::room::now_s(), Ordering::Relaxed);
+    room.link_changed
+        .store(crate::room::now_s(), Ordering::Relaxed);
     room.log("Board getrennt");
 }
 
