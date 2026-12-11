@@ -85,6 +85,10 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
   grünem Namen, „Läuft gerade“ und Pegel-Balken (`menu::is_playing`). Der Kontext kommt aus dem Web-Player
   (`context.uri` in `server/src/player.html`) über `spotify::Status.context` und die `media`-Nachricht (`context`);
   Lieblingssongs erkennt die Station an `spotify:user:…:collection`.
+- Handy weg (ab 0.6.29, `phone::decide`): erst nach mindestens 4 Fehlschlägen in Folge UND 75 s ohne Antwort
+  (`AWAY_AFTER`); nach einem Aussetzer wird alle 5 s nachgefragt. Vorher reichten 2 Aussetzer (~5 s), das Nothing Phone
+  ließ im Stromsparen aber öfter zwei aus, auch aus 2 m: „weg“/„da“ im Minutentakt, jedes Mal „alles aus“ (10.12.).
+  „Wieder da“ bleibt sofort.
 - Uhr oben rechts (ab 0.6.28, `Renderer::corner_clock`): Spotify, Songtext, Wetter und Timer zeigen die Uhrzeit an
   derselben Stelle in der Ecke; auf Spotify steht sie nicht mehr über dem Titel, „Playlists“ sitzt links in der Spalte.
 - Gedrückthalten auf der Ecke für lauter/leiser (ab 0.6.28): nach 0,45 s alle 0,2 s ein Schritt (±10), bis der Finger

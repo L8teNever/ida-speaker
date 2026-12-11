@@ -21,8 +21,11 @@ use tokio::process::Command;
 const FILE: &str = "/var/lib/ida/phone";
 /// So lange ist die Station zum Koppeln sichtbar
 pub const PAIR_WINDOW: Duration = Duration::from_secs(120);
-/// So viele Fehlschläge in Folge, bis das Handy als weg gilt
-const MISSES_AWAY: u32 = 2;
+/// Weg erst, wenn es so oft in Folge nicht antwortet …
+const MISSES_AWAY: u32 = 4;
+/// … und seit der letzten Antwort so viel Zeit vergangen ist. Android lässt im Stromsparen gern mal ein paar
+/// Anklopfer hintereinander unbeantwortet, auch aus 2 m Entfernung (vorher reichten 2 Aussetzer, dann ging alles aus).
+pub const AWAY_AFTER: Duration = Duration::from_secs(75);
 /// „Grenze hier“: so viel schwächer darf das Signal noch sein
 const MARGIN: i32 = 2;
 /// Näher/weiter: so viel pro Tipp
@@ -163,21 +166,22 @@ pub fn near(answers: bool, rssi: Option<i32>, limit: Option<i32>) -> bool {
 }
 
 /// Da oder weg, mit Nachlauf: „da“ sofort, „weg“ erst nach `MISSES_AWAY` Fehlschlägen in Folge
-pub fn decide(was: Option<bool>, near: bool, misses: &mut u32) -> bool {
+/// und wenn es seit `AWAY_AFTER` nicht mehr (nah genug) geantwortet hat. `quiet` = Zeit seit der letzten Antwort.
+pub fn decide(was: Option<bool>, near: bool, misses: &mut u32, quiet: Duration) -> bool {
     if near {
         *misses = 0;
         return true;
     }
     *misses += 1;
-    was == Some(true) && *misses < MISSES_AWAY
+    was == Some(true) && (*misses < MISSES_AWAY || quiet < AWAY_AFTER)
 }
 
-/// Wann wieder anklopfen? Da: alle 12 s (schont Akku und WLAN), nach einem Aussetzer sofort nach 3 s nachfragen;
+/// Wann wieder anklopfen? Da: alle 12 s (schont Akku und WLAN), nach einem Aussetzer alle 5 s nachfragen;
 /// weg: alle 3 s (kostet das Handy nichts, es ist ja nicht da).
 pub fn next_probe(present: bool, misses: u32) -> Duration {
     Duration::from_secs(match (present, misses) {
         (true, 0) => 12,
-        (true, _) => 3,
+        (true, _) => 5,
         (false, _) => 3,
     })
 }
@@ -271,6 +275,8 @@ async fn probe(mac: &str) -> (bool, Option<i32>) {
 pub async fn run() {
     load();
     let mut misses = 0u32;
+    // letzte Antwort (nah genug); beim Start „jetzt“, damit ein kurzer Aussetzer gleich danach nichts ausschaltet
+    let mut last_near = Instant::now();
     loop {
         let s = state();
         let Some(p) = s.saved.clone().filter(|_| s.pairing.is_none()) else {
@@ -284,7 +290,14 @@ pub async fn run() {
                 continue; // inzwischen entfernt oder neu gekoppelt
             }
             let limit = st.saved.as_ref().and_then(|x| x.limit);
-            let present = decide(st.present, near(answers, rssi, limit), &mut misses);
+            let is_near = near(answers, rssi, limit);
+            if is_near {
+                last_near = Instant::now();
+            }
+            let present = decide(st.present, is_near, &mut misses, last_near.elapsed());
+            if !is_near && present {
+                tracing::info!("Handy „{}“ antwortet nicht ({misses}×, seit {} s), gilt noch als da", p.name, last_near.elapsed().as_secs());
+            }
             let flipped = st.present != Some(present);
             if flipped {
                 tracing::info!("Handy „{}“ ist {}", p.name, if present { "da" } else { "weg" });
@@ -447,20 +460,29 @@ mod tests {
 
     #[test]
     fn da_sofort_weg_mit_nachlauf() {
+        let s = Duration::from_secs;
         let mut misses = 0;
-        assert!(decide(None, true, &mut misses));
-        assert!(decide(Some(true), false, &mut misses), "einmal nicht: noch da");
-        assert!(!decide(Some(true), false, &mut misses), "zweimal: weg");
-        assert!(!decide(Some(false), false, &mut misses));
-        assert!(decide(Some(false), true, &mut misses), "wieder da: sofort");
+        assert!(decide(None, true, &mut misses, s(0)));
+        // So sah es am 10.12. aus: ein paar Aussetzer hintereinander, 2 m vor der Station
+        for k in 1..=6 {
+            assert!(decide(Some(true), false, &mut misses, s(5 * k)), "Aussetzer {k} nach {} s: noch da", 5 * k);
+        }
+        assert!(decide(Some(true), true, &mut misses, s(0)), "antwortet wieder");
         assert_eq!(misses, 0);
-        assert!(!decide(None, false, &mut misses), "unbekannt und keine Antwort: weg");
+        // wirklich weg: erst wenn es oft genug UND lange genug nicht antwortet
+        for k in 1..MISSES_AWAY {
+            assert!(decide(Some(true), false, &mut misses, AWAY_AFTER + s(k as u64)), "zu wenige Fehlschläge");
+        }
+        assert!(!decide(Some(true), false, &mut misses, AWAY_AFTER), "lange still und oft genug: weg");
+        assert!(!decide(Some(false), false, &mut misses, AWAY_AFTER));
+        assert!(decide(Some(false), true, &mut misses, s(0)), "wieder da: sofort");
+        assert!(!decide(None, false, &mut misses, s(0)), "unbekannt und keine Antwort: weg");
     }
 
     #[test]
     fn akku_schonend_anklopfen() {
         assert_eq!(next_probe(true, 0), Duration::from_secs(12), "da: ruhig");
-        assert_eq!(next_probe(true, 1), Duration::from_secs(3), "Aussetzer: sofort nachfragen");
+        assert_eq!(next_probe(true, 1), Duration::from_secs(5), "Aussetzer: öfter nachfragen");
         assert_eq!(next_probe(false, 2), Duration::from_secs(3), "weg: schnell merken, wenn es wiederkommt");
     }
 
