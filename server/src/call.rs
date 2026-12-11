@@ -47,7 +47,12 @@ fn http() -> reqwest::Client {
 }
 
 /// Was beim Ticket mitgeht: Anweisungen, Smart Home und die laufenden Timer dieses Raums.
-pub fn ticket_body(s: &Settings, room: &Room, announce: Option<&str>) -> serde_json::Value {
+pub fn ticket_body(
+    s: &Settings,
+    room: &Room,
+    announce: Option<&str>,
+    voice_routines: Vec<serde_json::Value>,
+) -> serde_json::Value {
     let prompt = [s.prompt.trim(), room.cfg().prompt.trim()]
         .into_iter()
         .filter(|p| !p.is_empty())
@@ -77,6 +82,8 @@ pub fn ticket_body(s: &Settings, room: &Room, announce: Option<&str>) -> serde_j
         "music_playing": music_playing,
         // Station mit Display: IDA bietet dann das Werkzeug „Bildschirm anzeigen“ an
         "display": room.has_screen.load(Ordering::Relaxed),
+        // Routinen mit Sprachbefehl: IDA erkennt die Sätze, prüft die Bedingung und startet sie mit dem Werkzeug „routine_starten“
+        "voice_routines": voice_routines,
     })
 }
 
@@ -103,10 +110,15 @@ pub fn device_request(
 }
 
 /// Holt ein Ticket (gilt eine Minute).
-pub async fn ticket(s: &Settings, room: &Room, announce: Option<&str>) -> anyhow::Result<Ticket> {
+pub async fn ticket(
+    s: &Settings,
+    room: &Room,
+    announce: Option<&str>,
+    voice_routines: Vec<serde_json::Value>,
+) -> anyhow::Result<Ticket> {
     let cfg = room.cfg();
     let res = device_request(s, room, "ticket")?
-        .json(&ticket_body(s, room, announce))
+        .json(&ticket_body(s, room, announce, voice_routines))
         .send()
         .await
         .map_err(|e| anyhow::anyhow!("IDA nicht erreichbar: {e}"))?;
@@ -218,6 +230,9 @@ struct ServerMsg {
     // "display": bestimmte Seite zeigen (clock, timer, media), geht nach etwa 90 s von selbst zurück
     #[serde(default)]
     page: String,
+    // "routine": Routine mit Sprachbefehl starten (Kennung)
+    #[serde(default)]
+    id: String,
 }
 
 /// So lange darf IDA still an einem Auftrag arbeiten, bevor die Stille-Regel wieder gilt.
@@ -331,7 +346,11 @@ async fn talk(
     // Mikrofon schon beim Verbinden mitschneiden (bis 16 s): beim Wake-Word zählt jedes Wort
     let (mic_tx, mut mic_rx) = mpsc::channel::<Vec<u8>>(800);
     room.set_mic(Some(mic_tx));
-    let t = ticket(&s, room, announce).await?;
+    let voice_routines = {
+        let (hour, _) = crate::night::berlin_hm(crate::room::now_s());
+        crate::routines::voice_list(&hub.routines.lock().unwrap(), &room.id(), hour)
+    };
+    let t = ticket(&s, room, announce, voice_routines).await?;
     if t.busy {
         anyhow::bail!(
             "{} ist gerade in zwei Gesprächen",
@@ -445,6 +464,17 @@ async fn talk(
                                     None => format!("Musik: unbekannter Befehl {}", m.action),
                                 };
                                 room.log(msg);
+                            }
+                            "routine" => {
+                                let found = hub.routines.lock().unwrap().iter().find(|r| r.id == m.id && r.when == "said" && r.enabled).cloned();
+                                match found {
+                                    Some(r) => {
+                                        room.log(format!("Sprachbefehl: Routine „{}“", r.name));
+                                        let (hub, room) = (hub.clone(), room.clone());
+                                        tokio::spawn(async move { crate::routines::run(&hub, &room, &r).await });
+                                    }
+                                    None => room.log("Sprachbefehl: Routine nicht gefunden"),
+                                }
                             }
                             "card" => {
                                 if let Some(c) = card::card(&t).filter(|_| screen) {

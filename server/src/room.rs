@@ -146,6 +146,8 @@ pub struct Room {
     pub spotify_tx: Mutex<Option<mpsc::UnboundedSender<crate::spotify::Ctrl>>>,
     /// Am Board hängt eine IDA Station mit Display (aus dem hello): bekommt `media` und `display`.
     pub has_screen: AtomicBool,
+    /// Unix-Zeit (s), wann die Verbindung der Station zum Server zuletzt kam oder ging (wackeliges WLAN erkennen)
+    pub link_changed: AtomicU64,
     /// Ist das Handy hier? (für Routinen)
     pub phone: Mutex<Phone>,
 }
@@ -247,6 +249,7 @@ impl Hub {
             spotify: Mutex::new(Default::default()),
             spotify_tx: Mutex::new(None),
             has_screen: AtomicBool::new(false),
+            link_changed: AtomicU64::new(0),
             phone: Mutex::new(Phone::default()),
         });
         self.rooms.lock().unwrap().insert(cfg.id, room.clone());

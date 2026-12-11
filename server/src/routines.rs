@@ -67,6 +67,10 @@ pub struct Routine {
     pub timed: bool,
     pub from: u32,
     pub to: u32,
+    /// Nur bei `when` = `said`: Sätze, bei denen sie starten soll („gute Nacht“); IDA versteht auch sinngemäße
+    pub phrases: Vec<String>,
+    /// Nur bei `said`: Bedingung in Worten („nur wenn es draußen dunkel ist“); IDA prüft sie mit ihren Tools
+    pub condition: String,
     pub actions: Vec<Action>,
 }
 
@@ -82,6 +86,8 @@ impl Default for Routine {
             timed: false,
             from: 22,
             to: 7,
+            phrases: Vec::new(),
+            condition: String::new(),
             actions: Vec::new(),
         }
     }
@@ -98,6 +104,10 @@ const WHATS: [&str; 9] = [
     "volume",
     "ai",
 ];
+/// Sprachbefehl: so viele Sätze, so lang, und so lang darf die Bedingung sein
+const MAX_PHRASES: usize = 10;
+const MAX_PHRASE: usize = 80;
+const MAX_CONDITION: usize = 300;
 /// So lange darf ein Auftrag an Stella sein (Zeichen)
 const MAX_TEXT: usize = 500;
 /// Ist der Lautsprecher gerade belegt, wird so oft (alle 5 s) noch einmal versucht
@@ -110,9 +120,17 @@ impl Routine {
             self.id = format!("r{}-{n}", now_s());
         }
         self.name = self.name.trim().chars().take(60).collect();
-        if self.when != "came" {
+        if self.when != "came" && self.when != "said" {
             self.when = "went".into();
         }
+        self.phrases = self
+            .phrases
+            .iter()
+            .map(|p| p.trim().chars().take(MAX_PHRASE).collect::<String>())
+            .filter(|p| !p.is_empty())
+            .take(MAX_PHRASES)
+            .collect();
+        self.condition = self.condition.trim().chars().take(MAX_CONDITION).collect();
         if self.scope != "all" {
             self.scope = "here".into();
         }
@@ -193,7 +211,7 @@ pub struct Change {
 /// Welche Routinen laufen bei dieser Änderung an Station `room`?
 pub fn matching<'a>(list: &'a [Routine], room: &str, c: Change, hour: u32) -> Vec<&'a Routine> {
     list.iter()
-        .filter(|r| r.enabled && !r.actions.is_empty() && r.time_ok(hour))
+        .filter(|r| r.enabled && r.when != "said" && !r.actions.is_empty() && r.time_ok(hour))
         .filter(|r| {
             let came = r.when == "came";
             if r.scope == "all" {
@@ -205,6 +223,26 @@ pub fn matching<'a>(list: &'a [Routine], room: &str, c: Change, hour: u32) -> Ve
             } else {
                 came == c.present && (r.rooms.is_empty() || r.rooms.iter().any(|x| x == room))
             }
+        })
+        .collect()
+}
+
+/// Sprachbefehle, die IDA an dieser Station anbieten soll (`{id, name, phrases, condition}`): aktiv, mit Sätzen und
+/// Aktionen, zur Uhrzeit passend und für diese Station
+pub fn voice_list(list: &[Routine], room: &str, hour: u32) -> Vec<serde_json::Value> {
+    list.iter()
+        .filter(|r| {
+            r.enabled
+                && r.when == "said"
+                && !r.phrases.is_empty()
+                && !r.actions.is_empty()
+                && r.time_ok(hour)
+                && (r.rooms.is_empty() || r.rooms.iter().any(|x| x == room))
+        })
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "name": r.name, "phrases": r.phrases, "condition": r.condition,
+            })
         })
         .collect()
 }
@@ -286,11 +324,55 @@ pub fn on_presence(hub: &Arc<Hub>, room: &Arc<Room>, present: bool, name: &str) 
     };
     for r in due {
         let (hub, room) = (hub.clone(), room.clone());
-        tokio::spawn(async move { run(&hub, &room, &r).await });
+        tokio::spawn(async move {
+            // „Gehe ich“ nicht sofort glauben, wenn die Verbindung der Station wackelt: bei schlechtem WLAN antwortet
+            // das Handy auch auf Bluetooth nicht (gleiches Funkmodul). Erst weitermachen, wenn die Verbindung wieder
+            // ruhig war und das Handy immer noch fehlt.
+            if !present && !confirm_gone(&hub, &room, r.scope == "all").await {
+                return;
+            }
+            run(&hub, &room, &r).await
+        });
     }
 }
 
-/// Station getrennt: Anwesenheit unbekannt (löst nichts aus)
+/// So lange muss die Verbindung zum Server ruhig gewesen sein, damit „weg“ gilt (Sekunden)
+const LINK_QUIET_S: u64 = 120;
+/// So oft wird nachgesehen, und so lange wartet es zwischen zwei Blicken
+/// Schonfrist nach „weg“, bevor die Verbindung geprüft wird (Sekunden)
+const GRACE_S: u64 = 20;
+const CONFIRM_TRIES: u32 = 6;
+const CONFIRM_WAIT_S: u64 = 45;
+
+/// Stimmt „weg“ noch? Hat die Station gerade Verbindung verloren oder neu aufgebaut, wird abgewartet (bis etwa
+/// 4,5 Minuten). Ist das Handy inzwischen wieder da, startet nichts.
+async fn confirm_gone(hub: &Arc<Hub>, room: &Arc<Room>, all: bool) -> bool {
+    let back = || {
+        if all {
+            any_present(hub)
+        } else {
+            room.phone.lock().unwrap().present != Some(false)
+        }
+    };
+    // kurze Schonfrist: oft reißt das WLAN erst Sekunden nach dem „weg“ ab
+    tokio::time::sleep(std::time::Duration::from_secs(GRACE_S)).await;
+    for i in 0..CONFIRM_TRIES {
+        if back() {
+            room.log("Routine: Handy ist wieder da, nichts passiert");
+            return false;
+        }
+        let wobbly = now_s().saturating_sub(room.link_changed.load(Ordering::Relaxed)) < LINK_QUIET_S;
+        if !wobbly {
+            return true;
+        }
+        if i == 0 {
+            room.log("Routine: Verbindung wackelt, „weg“ wird erst bestätigt");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(CONFIRM_WAIT_S)).await;
+    }
+    !back()
+}
+
 pub fn forget(room: &Room) {
     room.phone.lock().unwrap().present = None;
 }
@@ -363,7 +445,9 @@ fn ai_brief(r: &Routine, present: bool, text: &str) -> String {
     } else {
         format!(" „{}“", r.name)
     };
-    let what = if present {
+    let what = if r.when == "said" {
+        "Du hast sie gerade selbst auf einen Sprachbefehl von Simon hin gestartet"
+    } else if present {
         "Simons Handy ist gerade an diese Station gekommen"
     } else {
         "Simons Handy ist gerade von dieser Station weg"
@@ -521,6 +605,23 @@ mod tests {
             any_after: true,
         };
         assert!(matching(&[off], "a", came, 12).is_empty());
+    }
+
+    #[test]
+    fn sprachbefehl_nur_fuer_ida() {
+        let mut x = r("said", "here", &[]);
+        x.phrases = vec!["  gute Nacht ".into(), String::new()];
+        x.condition = "nur wenn es dunkel ist".into();
+        x.clean(0);
+        assert_eq!(x.when, "said");
+        assert_eq!(x.phrases, vec!["gute Nacht".to_string()]);
+        let went = Change { present: false, any_before: true, any_after: false };
+        let came = Change { present: true, any_before: false, any_after: true };
+        assert!(matching(&[x.clone()], "a", went, 12).is_empty());
+        assert!(matching(&[x.clone()], "a", came, 12).is_empty());
+        assert_eq!(voice_list(&[x.clone()], "a", 12).len(), 1);
+        x.phrases.clear();
+        assert!(voice_list(&[x], "a", 12).is_empty());
     }
 
     #[test]
