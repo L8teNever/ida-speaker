@@ -1164,6 +1164,8 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
         let mut lit = false;
         let mut greet: Option<(screen::Greet, Instant)> = None;
         let (mut hud_val, mut hud_shown) = (0.0f32, false);
+        // Zuhör-Gesicht: 0 = Uhr, 1 = Gesicht ganz da; Ausdruck des letzten Gesprächszustands
+        let (mut face_k, mut face_mode) = (0.0f32, screen::Mode::Listening);
         // Finger liegt auf einer Lautstärke-Ecke (Gedrückthalten = weiter lauter/leiser)
         let mut press: Option<VolPress> = None;
         loop {
@@ -1474,7 +1476,15 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             // (ausgeblendet folgt er dem Wert, damit er beim Einblenden vom alten Stand losgleitet)
             hud_val = if vol_a > 0.0 && hud_shown { hud_val + (vol - hud_val) * 0.35 } else if vol_a > 0.0 { hud_val } else { vol };
             hud_shown = vol_a > 0.0;
-            let animating = mode != screen::Mode::Idle || timer.is_some() || hud_shown;
+            // Zuhör-Gesicht: nur wenn gerade die Uhr zu sehen ist; gleitet weich hinein und wieder hinaus
+            let talking = matches!(mode, screen::Mode::Listening | screen::Mode::Speech | screen::Mode::Thinking | screen::Mode::Talking);
+            if talking {
+                face_mode = mode;
+            }
+            let on_clock = app.lock().unwrap().pager.cur == pages::PageId::Clock && !sliding && up <= 0.0;
+            let face_target = if talking && (on_clock || face_k > 0.0) { 1.0 } else { 0.0 };
+            face_k = if (face_target - face_k).abs() < 0.01 { face_target } else { face_k + (face_target - face_k) * 0.2 };
+            let animating = mode != screen::Mode::Idle || timer.is_some() || hud_shown || face_k > 0.0;
             if dirty || sliding || animating || was_animating || r.key != "pages" {
                 let shown: Vec<&screen::Renderer> = list
                     .iter()
@@ -1490,10 +1500,12 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
                     })
                     .collect();
                 r.compose(&shown, pos);
+                r.listen_face(face_k, face_mode, t, level);
                 r.glow(mode, t, level, timer);
+                // Punkte verbergen, solange das Gesicht da ist
                 if up > 0.0 {
                     r.slide_up(&page_home, up);
-                } else {
+                } else if face_k <= 0.0 {
                     r.dots(list.len(), pos);
                 }
                 r.volume_hud(hud_val, vol_a);

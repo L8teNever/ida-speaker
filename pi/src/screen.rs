@@ -1447,6 +1447,76 @@ impl Renderer {
         self.fade = 1.0;
     }
 
+    /// Zuhör-Gesicht: das fertige Bild (Uhr) gleitet um `k` (0..1) nach links hinaus, von rechts kommt das Gesicht
+    /// aus der Begrüßung herein. Augen blinzeln ab und zu; der Mund zeigt, was gerade passiert:
+    /// zuhören = kleines Lächeln, Sprache erkannt = pulsierendes „o“, nachdenken = Augen wandern, sprechen = Mund bewegt sich.
+    pub fn listen_face(&mut self, k: f32, mode: Mode, t_ms: u64, level: u32) {
+        let k = k.clamp(0.0, 1.0);
+        if k <= 0.001 {
+            return;
+        }
+        let e = smoothstep(0.0, 1.0, k);
+        let (w, h) = (self.w, self.h);
+        let shift = ((e * w as f32).round() as usize).min(w);
+        for y in 0..h {
+            let row = &mut self.buf[y * w..(y + 1) * w];
+            row.copy_within(shift.., 0);
+            row[w - shift..].fill(0);
+        }
+        let dim = if level <= 30 { 0.65 } else { 1.0 };
+        let t = t_ms as f32 / 1000.0;
+        let cx = w as f32 / 2.0 + (1.0 - e) * w as f32;
+        let cy = h as f32 / 2.0;
+        // Blinzeln etwa alle 4 Sekunden, kurz
+        let ph = (t % 4.0) / 4.0;
+        let blink = 1.0 - ((ph - 0.96).abs() / 0.025).clamp(0.0, 1.0);
+        let mut open = 1.0 - 0.9 * blink;
+        let (mut look_x, mut look_y) = (0.0, 0.0);
+        let (label, col) = match mode {
+            Mode::Thinking => {
+                look_x = 10.0 * (t * 1.6).sin();
+                look_y = -8.0;
+                ("Moment …", 0xffd58a)
+            }
+            Mode::Talking => ("", 0x8be2ff),
+            Mode::Speech => {
+                open = open.max(0.0) * 1.08;
+                ("Ich höre zu …", 0x8be2ff)
+            }
+            _ => ("Ich höre zu …", 0x8be2ff),
+        };
+        let eye_y = cy - 58.0 + look_y;
+        let eye_dx = 44.0;
+        let ew = 26.0 + 8.0 * (1.0 - open);
+        let eh = 6.0 + 40.0 * open.min(1.1);
+        let er = ew.min(eh) / 2.0;
+        self.fade = e * dim;
+        self.fill_rrect(cx - eye_dx - ew / 2.0 + look_x, eye_y - eh / 2.0, ew, eh, er, 0xf4faff);
+        self.fill_rrect(cx + eye_dx - ew / 2.0 + look_x, eye_y - eh / 2.0, ew, eh, er, 0xf4faff);
+        let mouth_y = cy - 58.0 + 30.0;
+        match mode {
+            Mode::Speech => {
+                // „o“: hört gerade Sprache, pulsiert leicht
+                let d = 18.0 + 5.0 * (t * 7.0).sin().abs();
+                self.fill_rrect(cx - d / 2.0, mouth_y + 10.0 - d / 2.0, d, d, d / 2.0, col);
+            }
+            Mode::Talking => {
+                // Mund bewegt sich beim Sprechen
+                let m = 0.5 + 0.5 * ((t * 11.0).sin() * 0.6 + (t * 17.0).sin() * 0.4);
+                let mh = 6.0 + 18.0 * m;
+                self.fill_rrect(cx - 22.0, mouth_y + 10.0 - mh / 2.0, 44.0, mh, mh.min(44.0) / 2.0, col);
+            }
+            Mode::Thinking => {
+                self.fill_rrect(cx - 16.0, mouth_y + 8.0, 32.0, 6.0, 3.0, col);
+            }
+            _ => self.smile_arc(cx, eye_y + 18.0 - look_y, 34.0, 0.72, 5.5, col),
+        }
+        if !label.is_empty() {
+            self.text(label, 50.0, cx, cy + 94.0, 0xffffff, 1, w as f32 - 2.0 * GLOW);
+        }
+        self.fade = 1.0;
+    }
+
     /// Leuchtband für diesen Zeitpunkt (ms) zeichnen. `level` = Helligkeit 0..100 (Nachtmodus), `timer` = (Rest, gesamt) in s.
     pub fn glow(&mut self, mode: Mode, t: u64, level: u32, timer: Option<(u32, u32)>) {
         let lvl = level.min(100) as f32 / 100.0;
@@ -1960,6 +2030,32 @@ pub(crate) mod tests {
         if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
             dump(&r, &format!("{dir}/songtext.ppm"));
             dump(&out, &format!("{dir}/songtext-hoert.ppm"));
+        }
+    }
+
+    /// Zuhör-Gesicht: Uhr gleitet nach links hinaus, Gesicht kommt von rechts; bei k = 0 bleibt das Bild unverändert
+    #[test]
+    fn zuhoer_gesicht() {
+        let mut clock = Renderer::new(800, 480);
+        clock.set_clock("12:34", "", 255);
+        let mut r = Renderer::new(800, 480);
+        r.compose(&[&clock], 0.0);
+        let before = r.buf.clone();
+        r.listen_face(0.0, Mode::Listening, 0, 100);
+        assert_eq!(r.buf, before);
+        for (name, mode, k) in [
+            ("zuhoeren-halb", Mode::Listening, 0.5),
+            ("zuhoeren", Mode::Listening, 1.0),
+            ("sprache", Mode::Speech, 1.0),
+            ("nachdenken", Mode::Thinking, 1.0),
+            ("spricht", Mode::Talking, 1.0),
+        ] {
+            r.compose(&[&clock], 0.0);
+            r.listen_face(k, mode, 1234, 100);
+            assert_eq!(r.fade, 1.0);
+            if let Ok(dir) = std::env::var("PI_PREVIEW_DIR") {
+                dump(&r, &format!("{dir}/{name}.ppm"));
+            }
         }
     }
 
