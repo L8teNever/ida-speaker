@@ -67,7 +67,7 @@ pub fn level_now(s: &Settings) -> u32 {
 
 /// Nacht (wie am Pi fest: 22 bis 7 Uhr)?
 pub fn is_night_hour(hour: u32) -> bool {
-    hour >= 22 || hour < 7
+    !(7..22).contains(&hour)
 }
 
 /// Bis wann das Display einer Station dunkel bleiben soll (Unix-Zeit, 0 = normal): bis zum nächsten Wecker,
