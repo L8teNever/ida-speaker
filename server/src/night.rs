@@ -65,9 +65,34 @@ pub fn level_now(s: &Settings) -> u32 {
     level_at(s, berlin_hm(now_s()).0)
 }
 
+/// Nacht (wie am Pi fest: 22 bis 7 Uhr)?
+pub fn is_night_hour(hour: u32) -> bool {
+    hour >= 22 || hour < 7
+}
+
+/// Bis wann das Display einer Station dunkel bleiben soll (Unix-Zeit, 0 = normal): bis zum nächsten Wecker,
+/// wenn er nachts (oder schon vorher am Abend) gestellt ist und binnen 14 Stunden klingelt. `prev` = bisher gemeldeter Wert;
+/// der bleibt bis zum Klingeln, solange der Wecker noch existiert, auch wenn es inzwischen nach 7 Uhr ist.
+pub fn wake_until(alarms: &[u64], prev: u64, now: u64, night: bool) -> u64 {
+    if prev > now && alarms.contains(&prev) {
+        return prev;
+    }
+    if !night {
+        return 0;
+    }
+    alarms
+        .iter()
+        .copied()
+        .filter(|&d| d > now && d - now <= 14 * 3600)
+        .min()
+        .unwrap_or(0)
+}
+
 /// Prüft jede halbe Minute, ob sich die Helligkeit ändert, und sagt es allen Boards.
+/// Stationen mit Display bekommen dazu `wake` { until }, wenn ein Wecker die Nacht verlängert.
 pub async fn run(hub: Arc<Hub>) {
     let mut last = None;
+    let mut wakes: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     loop {
         let level = level_now(&hub.settings());
         if last != Some(level) {
@@ -76,12 +101,50 @@ pub async fn run(hub: Arc<Hub>) {
                 room.send_json(serde_json::json!({ "type": "led", "level": level }));
             }
         }
+        let now = now_s();
+        let night = is_night_hour(berlin_hm(now).0);
+        for room in hub.rooms() {
+            if !room.has_screen.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
+            let alarms: Vec<u64> = room
+                .timers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| t.alarm)
+                .map(|t| t.due)
+                .collect();
+            let id = room.id();
+            let prev = wakes.get(&id).copied().unwrap_or(0);
+            let w = wake_until(&alarms, prev, now, night);
+            if w != prev || w != 0 {
+                room.send_json(serde_json::json!({ "type": "wake", "until": w }));
+            }
+            wakes.insert(id, w);
+        }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wecker_verlaengert_die_nacht() {
+        let now = 1_000_000;
+        let due = now + 8 * 3600;
+        // nachts gestellt: Display bis zum Wecker dunkel
+        assert_eq!(super::wake_until(&[due], 0, now, true), due);
+        // morgens (nicht Nacht) gestellt: nichts ändert sich
+        assert_eq!(super::wake_until(&[due], 0, now, false), 0);
+        // einmal gemeldet, bleibt bis zum Klingeln, auch nach 7 Uhr
+        assert_eq!(super::wake_until(&[due], due, now + 3600, false), due);
+        // Wecker gelöscht: wieder normal
+        assert_eq!(super::wake_until(&[], due, now + 3600, false), 0);
+        // zu weit weg (über 14 Stunden): ignorieren
+        assert_eq!(super::wake_until(&[now + 20 * 3600], 0, now, true), 0);
+    }
+
     use super::*;
 
     fn ts(y: i64, m: i64, d: i64, h: i64, mi: i64) -> u64 {

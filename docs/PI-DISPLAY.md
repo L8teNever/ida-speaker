@@ -122,6 +122,7 @@ wird per ida-connect überwacht und bietet eine Verwaltungsseite (WLAN, Board fl
   (jeder weitere Tipp verlängert), der erste Tipp drückt dabei keinen Knopf. Klingelt ein Wecker/Timer, geht es von selbst an.
 - **IDA weckt das Display:** Werkzeug `bildschirm_anzeigen` (IDA-PA, nur wenn das Ticket `display: true` hat): Server-Nachricht
   `display { until }` (Unix-Sekunden; 0 = wieder normal). Bis dahin bleibt es auch nachts an, danach gilt wieder der Nachtmodus.
+  Ist ein **Wecker** gestellt (nachts oder am Abend, klingelt binnen 14 h), schickt der Server `wake { until }` (ab 0.6.30): die Nacht dauert dann bis zur Weckzeit, danach ist das Display normal an.
 - **Spotify-Screen:** Spielt Spotify im Raum, zeigt das Display statt der Uhr das Cover groß links, rechts Uhrzeit, Titel,
   Künstler, Fortschritt (läuft auf dem Pi weiter) und Zurück / Play-Pause / Vor. Pausiert bleibt er 10 Minuten stehen.
   Daten: Server-Nachricht `media { running, playing, track, artist, cover, duration_ms, position_ms }` bei jeder Änderung;

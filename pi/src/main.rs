@@ -86,6 +86,8 @@ struct Inner {
     touch_until: Option<Instant>,
     /// Display an bis (von IDA: „zeig das bis …“), Unix-Zeit in Sekunden
     ai_until: Option<u64>,
+    /// Wecker: Nacht dauert bis dahin (Unix-Zeit, 0 = normal), damit das Display bis zum Aufstehen dunkel bleibt
+    wake_until: u64,
     /// Display aus (Routine „Display aus“), bis jemand antippt, das Handy kommt oder IDA etwas zeigt
     screen_off: bool,
     /// IDA will eine bestimmte Seite zeigen (`display.page`), wartet auf das nächste Bild
@@ -288,6 +290,12 @@ fn on_station_msg(app: &App, v: &Value) {
         Some("heard") => {
             let ago = Duration::from_millis(v["ago_ms"].as_u64().unwrap_or(0).min(1000));
             app.lock().unwrap().sync_heard = now.checked_sub(ago);
+        }
+        // Wecker gestellt: Nacht verlängert sich bis zur Weckzeit (0 = normal)
+        Some("wake") => {
+            let until = v["until"].as_u64().unwrap_or(0);
+            app.lock().unwrap().wake_until = if until > unix_now() { until } else { 0 };
+            tracing::info!("Nacht bis Wecker: {until}");
         }
         // Routine: Display aus (bis Antippen) oder wieder an
         Some("screen") => {
@@ -1162,7 +1170,7 @@ fn spawn_display(app: App, rt: tokio::runtime::Handle) {
             let now = Instant::now();
             let t = start.elapsed().as_millis() as u64;
             let (hhmm, hour) = screen::local_hhmm();
-            let night = is_night(hour);
+            let night = is_night(hour) || app.lock().unwrap().wake_until > unix_now();
             // Antippen und Wischen zuerst: es kann das Display wecken
             while let Ok(g) = tap_rx.try_recv() {
                 last_touch = now;
